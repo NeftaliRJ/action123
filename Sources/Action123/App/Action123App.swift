@@ -27,6 +27,7 @@ struct Action123App: App {
                 }
             }
             .onOpenURL { state.openProject(at: $0) }
+            .background(FloatingWindowBridge(isFloating: state.isRecording && state.currentSession == nil))
             .alert("Action123 Project", isPresented: Binding(
                 get: { state.projectError != nil },
                 set: { if !$0 { state.projectError = nil } }
@@ -59,6 +60,33 @@ struct Action123App: App {
             Button("Quit Action123") {
                 NSApplication.shared.terminate(nil)
             }
+        }
+    }
+}
+
+/// Keeps the recording HUD floating above all other windows & Spaces while actively recording.
+private struct FloatingWindowBridge: NSViewRepresentable {
+    let isFloating: Bool
+
+    func makeNSView(context: Context) -> NSView {
+        let view = NSView(frame: .zero)
+        DispatchQueue.main.async { applyLevel(to: view.window) }
+        return view
+    }
+
+    func updateNSView(_ nsView: NSView, context: Context) {
+        DispatchQueue.main.async { applyLevel(to: nsView.window) }
+    }
+
+    private func applyLevel(to window: NSWindow?) {
+        guard let window else { return }
+        if isFloating {
+            window.level = .floating
+            window.collectionBehavior.insert([.canJoinAllSpaces, .fullScreenAuxiliary])
+            window.orderFrontRegardless()
+        } else {
+            window.level = .normal
+            window.collectionBehavior.remove(.fullScreenAuxiliary)
         }
     }
 }

@@ -14,6 +14,7 @@ struct CompositedPreview: NSViewRepresentable {
         let device = MTLCreateSystemDefaultDevice()
         let view = MTKView(frame: .zero, device: device)
         view.framebufferOnly = false
+        view.colorPixelFormat = .bgra8Unorm
         view.preferredFramesPerSecond = 60
         view.delegate = context.coordinator
         context.coordinator.configure(device: device)
@@ -93,11 +94,21 @@ struct CompositedPreview: NSViewRepresentable {
             guard needsRedraw, let session, let buffer, let context,
                   let drawable = view.currentDrawable,
                   let command = queue?.makeCommandBuffer() else { return }
-            let size = session.style.aspectRatio.exportSize
+            let size = session.style.outputSize
             let frame = compositor.frame(rawBuffer: buffer, at: frameTime, sourceTime: sourceTime, session: session, events: events, outputSize: size)
             let bounds = CGRect(x: 0, y: 0, width: drawable.texture.width, height: drawable.texture.height)
-            let scaled = frame.transformed(by: CGAffineTransform(scaleX: bounds.width / size.width, y: bounds.height / size.height))
-            context.render(scaled, to: drawable.texture, commandBuffer: command, bounds: bounds, colorSpace: colorSpace)
+            let scaleX = bounds.width / size.width
+            let scaleY = bounds.height / size.height
+            let scaled: CIImage
+            if abs(scaleX - 1.0) < 0.01 && abs(scaleY - 1.0) < 0.01 {
+                scaled = frame
+            } else {
+                scaled = frame.applyingFilter("CILanczosScaleTransform", parameters: [
+                    kCIInputScaleKey: scaleY,
+                    kCIInputAspectRatioKey: scaleX / max(scaleY, 0.0001)
+                ])
+            }
+            context.render(scaled.cropped(to: bounds), to: drawable.texture, commandBuffer: command, bounds: bounds, colorSpace: colorSpace)
             command.present(drawable)
             command.commit()
             needsRedraw = false

@@ -117,6 +117,20 @@ public struct CanvasStyle: Codable, Sendable {
         public var id: String { rawValue }
     }
 
+    public enum ResolutionPreset: String, CaseIterable, Identifiable, Codable, Sendable {
+        case hd1080p = "1080p · 60 fps"
+        case uhd4K = "4K · 60 fps"
+
+        public var id: String { rawValue }
+
+        public var scale: CGFloat {
+            switch self {
+            case .hd1080p: return 1
+            case .uhd4K: return 2
+            }
+        }
+    }
+
     var blurSensitiveText: Bool?
     public var showWebcam: Bool?
     public var frameFace: Bool?
@@ -124,6 +138,7 @@ public struct CanvasStyle: Codable, Sendable {
 
     public var background: BackgroundPreset = BackgroundPreset.available.first ?? .midnightAurora
     public var aspectRatio: AspectRatioPreset = .landscape16x9
+    public var resolution: ResolutionPreset?
     public var cursorStyle: CursorStyle = .pointer
     public var cursorScale: Double?
     public var clickRippleEnabled: Bool = true
@@ -134,6 +149,17 @@ public struct CanvasStyle: Codable, Sendable {
     public var autoZoomEnabled: Bool = true
     public var cursorSmoothingEnabled: Bool = true
     public var zoomScale: Double = 1.65
+
+    public var activeResolution: ResolutionPreset {
+        get { resolution ?? .uhd4K }
+        set { resolution = newValue }
+    }
+
+    public var outputSize: CGSize {
+        let base = aspectRatio.exportSize
+        let s = activeResolution.scale
+        return CGSize(width: base.width * s, height: base.height * s)
+    }
 
     public init() {}
 }

@@ -97,8 +97,9 @@ public final class VideoExporter: @unchecked Sendable {
         if format != .proRes {
             let pixelRatio = outputSize.width * outputSize.height / (1920 * 1080)
             settings[AVVideoCompressionPropertiesKey] = [
-                AVVideoAverageBitRateKey: Int(26_000_000 * pixelRatio),
-                AVVideoExpectedSourceFrameRateKey: 60
+                AVVideoAverageBitRateKey: min(Int(26_000_000 * pixelRatio), 80_000_000),
+                AVVideoExpectedSourceFrameRateKey: 60,
+                AVVideoMaxKeyFrameIntervalKey: 60
             ]
         }
         let writerInput = AVAssetWriterInput(mediaType: .video, outputSettings: settings)

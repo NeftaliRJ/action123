@@ -32,24 +32,41 @@ public enum MotionEngine {
 
         let transition: TimeInterval = 0.45
 
+        var bestScale = 1.0
+        var weightedFX = 0.0
+        var weightedFY = 0.0
+        var totalWeight = 0.0
+
         for seg in segments {
-            if time >= seg.startTime && time <= seg.endTime {
-                let inProgress = min(max((time - seg.startTime) / transition, 0.0), 1.0)
-                let outProgress = min(max((seg.endTime - time) / transition, 0.0), 1.0)
-                let envelope = easeInOut(min(inProgress, outProgress))
-                let scale = 1.0 + (seg.zoomScale - 1.0) * envelope
-                let target = seg.followsCursor == true
-                    ? smoothedCursor(at: time, events: events, enabled: true, sigma: 0.12)
-                    : nil
-                let focusX = min(max(target.map { Double($0.x) } ?? seg.focusX, 0), 1)
-                let focusY = min(max(target.map { Double($0.y) } ?? seg.focusY, 0), 1)
-                let fx = 0.5 + (focusX - 0.5) * envelope
-                let fy = 0.5 + (focusY - 0.5) * envelope
-                return CameraState(scale: scale, focusX: fx, focusY: fy)
-            }
+            guard time >= seg.startTime && time <= seg.endTime else { continue }
+            let inProgress = min(max((time - seg.startTime) / transition, 0.0), 1.0)
+            let outProgress = min(max((seg.endTime - time) / transition, 0.0), 1.0)
+            // Product of easeInOut envelopes guarantees C1-smooth transitions even on short segments.
+            let envelope = easeInOut(inProgress) * easeInOut(outProgress)
+            let segScale = 1.0 + (seg.zoomScale - 1.0) * envelope
+            bestScale = max(bestScale, segScale)
+
+            let target = seg.followsCursor == true
+                ? smoothedCursor(at: time, events: events, enabled: true, sigma: 0.24)
+                : nil
+            let focusX = min(max(target.map { Double($0.x) } ?? seg.focusX, 0), 1)
+            let focusY = min(max(target.map { Double($0.y) } ?? seg.focusY, 0), 1)
+
+            weightedFX += focusX * envelope
+            weightedFY += focusY * envelope
+            totalWeight += envelope
         }
 
-        return CameraState(scale: 1.0, focusX: 0.5, focusY: 0.5)
+        guard totalWeight > 0 else {
+            return CameraState(scale: 1.0, focusX: 0.5, focusY: 0.5)
+        }
+
+        let avgFocusX = weightedFX / totalWeight
+        let avgFocusY = weightedFY / totalWeight
+        let blend = min(totalWeight, 1.0)
+        let fx = 0.5 + (avgFocusX - 0.5) * blend
+        let fy = 0.5 + (avgFocusY - 0.5) * blend
+        return CameraState(scale: bestScale, focusX: fx, focusY: fy)
     }
 
     // Capture events are recorded in timestamp order.

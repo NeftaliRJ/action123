@@ -190,7 +190,7 @@ public final class Action123State: ObservableObject {
         }
     }
 
-    public func exportCurrentSession(format: VideoExportFormat = .h264, doubleResolution: Bool = false) async {
+    public func exportCurrentSession(format: VideoExportFormat = .h264) async {
         guard !isExporting, let session = currentSession else { return }
 
         let panel = NSSavePanel()
@@ -205,8 +205,7 @@ public final class Action123State: ObservableObject {
 
         do {
             let events = loadedEvents
-            let base = session.style.aspectRatio.exportSize
-            let size = doubleResolution ? CGSize(width: base.width * 2, height: base.height * 2) : base
+            let size = session.style.outputSize
             try await exporter.export(
                 session: session,
                 events: events,

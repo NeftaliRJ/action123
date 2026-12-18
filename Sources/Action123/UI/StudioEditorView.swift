@@ -12,7 +12,6 @@ public struct StudioEditorView: View {
     @State private var zoomDragOrigin: ZoomSegment?
     @State private var exportFormat: VideoExportFormat = .h264
     @State private var scanningSensitiveText = false
-    @State private var doubleResolution = true
 
     private enum InspectorPanel: String, CaseIterable {
         case edit = "Edit", appearance = "Appearance", export = "Export"
@@ -48,6 +47,7 @@ public struct StudioEditorView: View {
                         HStack(spacing: 5) {
                             inspectorButton(.edit, icon: "slider.horizontal.3")
                             inspectorButton(.appearance, icon: "paintpalette")
+                            inspectorButton(.export, icon: "square.and.arrow.up")
                         }
                         .padding(12)
                         .disabled(scanningSensitiveText)
@@ -274,6 +274,15 @@ public struct StudioEditorView: View {
                 .foregroundStyle(.secondary)
 
             Spacer()
+
+            Picker("Quality", selection: binding(\.style.activeResolution)) {
+                ForEach(CanvasStyle.ResolutionPreset.allCases) { preset in
+                    Text(preset.rawValue).tag(preset)
+                }
+            }
+            .labelsHidden()
+            .frame(width: 130)
+            .help("Preview & export resolution")
 
             Button {
                 addZoomAtPlayhead(session: session)
@@ -672,15 +681,19 @@ public struct StudioEditorView: View {
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 } else {
-                    Toggle("High Resolution (2×)", isOn: $doubleResolution)
-                    if let base = state.currentSession?.style.aspectRatio.exportSize {
-                        let scale = doubleResolution ? 2 : 1
-                        Text("\(Int(base.width) * scale) × \(Int(base.height) * scale) px")
+                    Picker("Resolution", selection: binding(\.style.activeResolution)) {
+                        ForEach(CanvasStyle.ResolutionPreset.allCases) { preset in
+                            Text(preset.rawValue).tag(preset)
+                        }
+                    }
+                    if let size = state.currentSession?.style.outputSize {
+                        Text("\(Int(size.width)) × \(Int(size.height)) px · 60 fps")
                             .font(.caption)
+                            .foregroundStyle(.secondary)
                     }
                 }
                 Button {
-                    Task { await state.exportCurrentSession(format: exportFormat, doubleResolution: doubleResolution) }
+                    Task { await state.exportCurrentSession(format: exportFormat) }
                 } label: {
                     Label("Export Video", systemImage: "square.and.arrow.up")
                         .frame(maxWidth: .infinity)
