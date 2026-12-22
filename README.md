@@ -72,6 +72,12 @@ Run `./scripts/test.sh` for the Swift tests and `./scripts/build-app.sh` for a s
 
 See [Contributing](CONTRIBUTING.md) for testing and pull request guidelines, and the [roadmap](ROADMAP.md) for planned work.
 
+## MCP Server (`Action123MCP`)
+
+Action123 includes a native Swift MCP server (`Action123MCP`) to inspect websites or dashboards, authenticate via **macOS Keychain secrets** or persisted sessions, generate demo storyboards, and export **4K 60fps** demo videos automatically. See [MCP_README.md](MCP_README.md) for setup, `mcp.json`, and ready-to-use prompts.
+
+---
+
 ## License
 
 [MIT](LICENSE)

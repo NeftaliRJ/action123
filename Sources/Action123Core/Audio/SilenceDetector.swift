@@ -1,9 +1,9 @@
 import AVFoundation
 
-enum SilenceDetector {
-    enum ScanError: LocalizedError {
+public enum SilenceDetector {
+    public enum ScanError: LocalizedError {
         case noAudio, decode
-        var errorDescription: String? {
+        public var errorDescription: String? {
             switch self {
             case .noAudio: return "This recording has no audio track to analyze."
             case .decode: return "The audio track could not be decoded."
@@ -12,7 +12,7 @@ enum SilenceDetector {
     }
 
     // A bin is active if any recorded source exceeds -42 dBFS RMS.
-    static func scan(_ session: RecordingSession) async throws -> [PauseRange] {
+    public static func scan(_ session: RecordingSession) async throws -> [PauseRange] {
         let asset = AVURLAsset(url: session.rawVideoURL)
         let tracks = try await asset.loadTracks(withMediaType: .audio)
         guard !tracks.isEmpty else { throw ScanError.noAudio }

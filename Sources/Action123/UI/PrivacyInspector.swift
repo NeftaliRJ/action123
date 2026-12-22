@@ -1,3 +1,4 @@
+import Action123Core
 import SwiftUI
 
 struct PrivacyInspector: View {

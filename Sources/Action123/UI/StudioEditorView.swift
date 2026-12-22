@@ -1,3 +1,4 @@
+import Action123Core
 import SwiftUI
 import AVFoundation
 import AppKit
@@ -482,7 +483,7 @@ public struct StudioEditorView: View {
             }
 
             Toggle("Follow Cursor", isOn: Binding(
-                get: { seg.followsCursor == true },
+                get: { seg.followsCursor != false },
                 set: { state.currentSession?.zoomSegments[index].followsCursor = $0 }
             ))
             VStack(alignment: .leading, spacing: 2) {
@@ -506,7 +507,7 @@ public struct StudioEditorView: View {
                     )
                 }
             }
-            .disabled(seg.followsCursor == true)
+            .disabled(seg.followsCursor != false)
 
             VStack(alignment: .leading, spacing: 2) {
                 Text(String(format: "Range: %.1fs – %.1fs", seg.startTime, seg.endTime))

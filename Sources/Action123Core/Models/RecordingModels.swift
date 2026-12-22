@@ -43,6 +43,7 @@ public struct ZoomSegment: Codable, Identifiable, Sendable {
         endTime: TimeInterval,
         focusX: Double,
         focusY: Double,
+        followsCursor: Bool? = true,
         zoomScale: Double = 1.65
     ) {
         self.id = id
@@ -50,6 +51,7 @@ public struct ZoomSegment: Codable, Identifiable, Sendable {
         self.endTime = endTime
         self.focusX = focusX
         self.focusY = focusY
+        self.followsCursor = followsCursor
         self.zoomScale = zoomScale
     }
 }
@@ -76,7 +78,7 @@ public struct CanvasStyle: Codable, Sendable {
             }
         }
 
-        static let available: [Self] = allCases.filter { preset in
+        public static let available: [Self] = allCases.filter { preset in
             preset.systemImageURL.map { FileManager.default.isReadableFile(atPath: $0.path) } ?? true
         }
         public var id: String { rawValue }
@@ -131,7 +133,7 @@ public struct CanvasStyle: Codable, Sendable {
         }
     }
 
-    var blurSensitiveText: Bool?
+    public var blurSensitiveText: Bool?
     public var showWebcam: Bool?
     public var frameFace: Bool?
     public var removeCameraBackground: Bool?
@@ -175,9 +177,9 @@ public struct RecordingSession: Codable, Identifiable, Sendable {
     public let id: UUID
     public let createdAt: Date
     public let rawVideoURL: URL
-    var detectedPauses: [PauseRange]?
-    var cutSilence: Bool?
-    var sensitiveTextFrames: [SensitiveTextFrame]?
+    public var detectedPauses: [PauseRange]?
+    public var cutSilence: Bool?
+    public var sensitiveTextFrames: [SensitiveTextFrame]?
     public var webcamFrames: [WebcamFrame]?
     var webcamURL: URL { rawVideoURL.deletingPathExtension().appendingPathExtension("webcam") }
     public let eventsURL: URL

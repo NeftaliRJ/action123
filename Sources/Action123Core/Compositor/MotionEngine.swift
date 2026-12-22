@@ -46,8 +46,8 @@ public enum MotionEngine {
             let segScale = 1.0 + (seg.zoomScale - 1.0) * envelope
             bestScale = max(bestScale, segScale)
 
-            let target = seg.followsCursor == true
-                ? smoothedCursor(at: time, events: events, enabled: true, sigma: 0.24)
+            let target = seg.followsCursor != false
+                ? smoothedCursor(at: time, events: events, enabled: true, sigma: 0.28)
                 : nil
             let focusX = min(max(target.map { Double($0.x) } ?? seg.focusX, 0), 1)
             let focusY = min(max(target.map { Double($0.y) } ?? seg.focusY, 0), 1)

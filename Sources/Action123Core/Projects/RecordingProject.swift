@@ -1,15 +1,15 @@
 import Foundation
 import UniformTypeIdentifiers
 
-enum RecordingProject {
-    static let contentType = UTType(exportedAs: "com.action123.recording-project", conformingTo: .package)
+public enum RecordingProject {
+    public static let contentType = UTType(exportedAs: "com.action123.recording-project", conformingTo: .package)
 
     private struct Manifest: Codable {
         let version: Int
         let session: RecordingSession
     }
 
-    static func save(_ session: RecordingSession, to destination: URL) throws {
+    public static func save(_ session: RecordingSession, to destination: URL) throws {
         let files = FileManager.default
         let staging = destination.deletingLastPathComponent()
             .appendingPathComponent(".action123-\(UUID().uuidString)", isDirectory: true)
@@ -32,7 +32,7 @@ enum RecordingProject {
         }
     }
 
-    static func open(_ directory: URL) throws -> (RecordingSession, [CursorEvent]) {
+    public static func open(_ directory: URL) throws -> (RecordingSession, [CursorEvent]) {
         let data = try Data(contentsOf: directory.appendingPathComponent("project.json"))
         let manifest = try JSONDecoder().decode(Manifest.self, from: data)
         let media = video(in: directory)

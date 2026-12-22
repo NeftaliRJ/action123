@@ -2,17 +2,17 @@ import AVFoundation
 import CoreImage
 import Vision
 
-struct SensitiveTextFrame: Codable, Sendable {
-    let time: TimeInterval
-    let regions: [CGRect]
+public struct SensitiveTextFrame: Codable, Sendable {
+    public let time: TimeInterval
+    public let regions: [CGRect]
 }
 
-enum SensitiveTextBlur {
+public enum SensitiveTextBlur {
     // Only persist geometry. OCR strings are used for classification inside this frame.
     private static let sensitive = try! NSRegularExpression(pattern: #"(?i)[A-Z0-9._%+\-]+\s*@\s*[A-Z0-9.-]+\s*\.\s*[A-Z]{2,}|\b(?:sk[-_](?:live[-_]|test[-_]|proj[-_])?|gh[pousr]_|github_pat_|xox[baprs]-|AKIA|AIza)[A-Z0-9_-]{8,}|\b(?:password|passwd|contraseña|api[ _-]?key|access[ _-]?token|client[ _-]?secret|clave de acceso)\b"#)
     private static let label = try! NSRegularExpression(pattern: #"(?i)^\s*(?:password|passwd|contraseña|api[ _-]?key|access[ _-]?token|client[ _-]?secret|clave de acceso)\s*[:=]?\s*$"#)
 
-    static func detect(_ buffer: CVPixelBuffer) throws -> [CGRect] {
+    public static func detect(_ buffer: CVPixelBuffer) throws -> [CGRect] {
         let request = VNRecognizeTextRequest()
         request.recognitionLevel = .accurate
         request.usesLanguageCorrection = false
@@ -62,7 +62,7 @@ enum SensitiveTextBlur {
         return true
     }
 
-    static func scan(_ session: RecordingSession, progress: @Sendable (Double) async -> Void) async throws -> [SensitiveTextFrame] {
+    public static func scan(_ session: RecordingSession, progress: @Sendable (Double) async -> Void) async throws -> [SensitiveTextFrame] {
         let asset = AVURLAsset(url: session.rawVideoURL)
         guard let track = try await asset.loadTracks(withMediaType: .video).first else { throw ExportError.noVideoTrack }
         let reader = try AVAssetReader(asset: asset)
@@ -97,7 +97,7 @@ enum SensitiveTextBlur {
         return changes
     }
 
-    static func apply(to image: CIImage, at time: TimeInterval, changes: [SensitiveTextFrame]) -> CIImage {
+    public static func apply(to image: CIImage, at time: TimeInterval, changes: [SensitiveTextFrame]) -> CIImage {
         var low = 0
         var high = changes.count
         while low < high {

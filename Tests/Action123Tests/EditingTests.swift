@@ -1,6 +1,6 @@
 import Foundation
 import Testing
-@testable import Action123
+@testable import Action123Core
 
 @Test func cameraFollowsPointerInsideZoom() {
     var segment = ZoomSegment(startTime: 0, endTime: 4, focusX: 0.5, focusY: 0.5)

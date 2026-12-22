@@ -30,7 +30,7 @@ public final class ScreenRecorder: NSObject {
     private var streamOutput: StreamOutputHandler?
     private var assetWriter: AVAssetWriter?
 
-    private(set) var webcamWarning: String?
+    public private(set) var webcamWarning: String?
     private var webcam: WebcamCapture?
     private let cursorTracker = CursorTracker()
     private var outputURL: URL?

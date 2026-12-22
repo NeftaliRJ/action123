@@ -3,14 +3,16 @@ import CoreGraphics
 import CoreVideo
 
 /// Renders in export pixels so the preview can scale the finished canvas as a unit.
-final class FrameCompositor {
+public final class FrameCompositor {
     private static let pointerDensity: CGFloat = 3
     private let pointer = FrameCompositor.makeCursorImage()
     private let webcam = WebcamOverlay()
     private var shortcutLabel: String?
     private var shortcutBadge: CIImage?
 
-    func frame(
+    public init() {}
+
+    public func frame(
         rawBuffer: CVPixelBuffer,
         at time: TimeInterval,
         sourceTime: TimeInterval? = nil,
@@ -21,7 +23,7 @@ final class FrameCompositor {
         frame(source: CIImage(cvPixelBuffer: rawBuffer), at: time, sourceTime: sourceTime, session: session, events: events, outputSize: outputSize)
     }
 
-    func frame(
+    public func frame(
         source image: CIImage,
         at time: TimeInterval,
         sourceTime: TimeInterval? = nil,

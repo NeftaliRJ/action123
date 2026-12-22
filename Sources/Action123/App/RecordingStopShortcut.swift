@@ -1,3 +1,4 @@
+import Action123Core
 import Carbon
 
 /// Register only while recording so other apps can use the shortcut at other times.

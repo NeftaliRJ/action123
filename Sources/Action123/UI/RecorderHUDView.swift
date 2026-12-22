@@ -1,3 +1,4 @@
+import Action123Core
 import SwiftUI
 import ScreenCaptureKit
 
@@ -27,20 +28,29 @@ public struct RecorderHUDView: View {
 
                 Spacer()
 
-                if !state.displays.isEmpty && !state.isRecording {
-                    Picker("Display", selection: $state.selectedDisplayID) {
-                        ForEach(state.displays, id: \.displayID) { display in
-                            Text("Display \(display.displayID) (\(display.width)×\(display.height))")
-                                .tag(Optional(display.displayID))
+                if !state.isRecording {
+                    if !state.displays.isEmpty {
+                        Picker("Display", selection: $state.selectedDisplayID) {
+                            ForEach(state.displays, id: \.displayID) { display in
+                                Text("Display \(display.displayID) (\(display.width)×\(display.height))")
+                                    .tag(Optional(display.displayID))
+                            }
                         }
+                        .labelsHidden()
+                        .frame(maxWidth: 205)
+                    } else {
+                        Text("Main Display")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 5)
+                            .background(StudioPalette.surface, in: Capsule())
                     }
-                    .labelsHidden()
-                    .frame(maxWidth: 205)
                 }
             }
 
-            // Direct source controls require a populated display list.
-            if !state.displays.isEmpty && !state.isRecording {
+            // Always show source mode controls when not recording
+            if !state.isRecording {
                 HStack(spacing: 8) {
                     Button {
                         state.clearZone()
@@ -52,16 +62,21 @@ public struct RecorderHUDView: View {
                     .tint(state.selectedRegion == nil && state.selectedWindowID == nil ? .accentColor : .secondary)
 
                     Menu {
-                        ForEach(state.windows, id: \.windowID) { window in
-                            Button("\(window.owningApplication?.applicationName ?? "Window") — \(window.title ?? "")") {
-                                state.clearZone()
-                                state.selectedWindowID = window.windowID
+                        if state.windows.isEmpty {
+                            Button("Refresh Windows") {
+                                Task { await state.refreshDisplays(userInitiated: true) }
+                            }
+                        } else {
+                            ForEach(state.windows, id: \.windowID) { window in
+                                Button("\(window.owningApplication?.applicationName ?? "Window") — \(window.title ?? "")") {
+                                    state.clearZone()
+                                    state.selectedWindowID = window.windowID
+                                }
                             }
                         }
                     } label: {
                         Label("Window", systemImage: "macwindow")
                     }
-                    .disabled(state.windows.isEmpty)
                     .tint(state.selectedWindowID == nil ? .secondary : .accentColor)
 
                     Button {
@@ -110,7 +125,7 @@ public struct RecorderHUDView: View {
                     HStack(spacing: 8) {
                         Image(systemName: state.isRecording ? "stop.fill" : "circle.fill")
                             .font(.system(size: 12))
-                        Text(state.isRecording ? (state.stopShortcutActive ? "Stop Recording  ⌘⇧2" : "Stop Recording") : (state.displays.isEmpty ? "Choose Screen or Window…" : "Start Recording"))
+                        Text(state.isRecording ? (state.stopShortcutActive ? "Stop Recording  ⌘⇧2" : "Stop Recording") : "Start Recording")
                             .fontWeight(.semibold)
                     }
                     .frame(maxWidth: .infinity)

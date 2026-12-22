@@ -3,7 +3,7 @@ import CoreImage
 import ImageIO
 
 /// Opaque Bézier sheets with a shared light direction. All geometry is in canvas coordinates.
-enum ReliefWallpaper {
+public enum ReliefWallpaper {
     private struct Palette {
         let sky: [UInt32]
         let folds: [[UInt32]]
@@ -33,7 +33,7 @@ enum ReliefWallpaper {
         }
     }
 
-    static func render(_ preset: CanvasStyle.BackgroundPreset, size: CGSize) -> CIImage {
+    public static func render(_ preset: CanvasStyle.BackgroundPreset, size: CGSize) -> CIImage {
         let bounds = CGRect(origin: .zero, size: size)
         if let url = preset.systemImageURL,
            let source = CGImageSourceCreateWithURL(url as CFURL, nil),

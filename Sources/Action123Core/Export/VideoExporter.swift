@@ -24,14 +24,14 @@ public enum VideoExportFormat: String, CaseIterable, Identifiable {
     case gif = "Animated GIF"
 
     public var id: Self { self }
-    var contentType: UTType {
+    public var contentType: UTType {
         switch self {
         case .h264, .hevc: return .mpeg4Movie
         case .proRes: return .quickTimeMovie
         case .gif: return .gif
         }
     }
-    var fileExtension: String { contentType.preferredFilenameExtension ?? "mp4" }
+    public var fileExtension: String { contentType.preferredFilenameExtension ?? "mp4" }
     var fileType: AVFileType { self == .proRes ? .mov : .mp4 }
 
     var codec: AVVideoCodecType? {

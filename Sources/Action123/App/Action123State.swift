@@ -1,3 +1,4 @@
+import Action123Core
 import Foundation
 import SwiftUI
 import ScreenCaptureKit
@@ -116,6 +117,9 @@ public final class Action123State: ObservableObject {
 
         do {
             errorMessage = nil
+            if displays.isEmpty {
+                await refreshDisplays(userInitiated: true)
+            }
             var chosenFilter: SCContentFilter?
             if displays.isEmpty {
                 guard let selection = try await sourcePicker.select() else {

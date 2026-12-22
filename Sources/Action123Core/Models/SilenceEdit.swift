@@ -1,22 +1,23 @@
 import Foundation
 
-struct PauseRange: Codable, Sendable {
-    let start: Double
-    let end: Double
+public struct PauseRange: Codable, Sendable {
+    public let start: Double
+    public let end: Double
+    public init(start: Double, end: Double) { self.start = start; self.end = end }
 }
 
-struct PlaybackSpan {
-    let start: Double
-    let end: Double
-    let outputStart: Double
+public struct PlaybackSpan {
+    public let start: Double
+    public let end: Double
+    public let outputStart: Double
 }
 
-struct EditedPlayback {
-    let spans: [PlaybackSpan]
-    let duration: Double
-    let speed: Double
+public struct EditedPlayback {
+    public let spans: [PlaybackSpan]
+    public let duration: Double
+    public let speed: Double
 
-    init(_ session: RecordingSession) {
+    public init(_ session: RecordingSession) {
         let start = max(0, session.trimStart)
         let end = min(session.duration, session.trimEnd)
         let speed = max(0.25, session.playbackSpeed)
@@ -40,7 +41,7 @@ struct EditedPlayback {
         self.speed = speed
     }
 
-    func sourceTime(at output: Double) -> Double {
+    public func sourceTime(at output: Double) -> Double {
         var low = 0
         var high = spans.count
         while low < high {
