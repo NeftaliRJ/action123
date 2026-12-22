@@ -9,6 +9,7 @@
 | Tool | Purpose |
 | :--- | :--- |
 | `manage_demo_secrets` | Store, list (keys only, never values), or delete login credentials in **macOS Keychain** (`com.action123.mcp.secrets`). |
+| `configure_output_directory` | Get or set the base output directory (`ACTION123_OUTPUT_DIR` / `~/.config/action123-mcp/config.json`). Every demo or cover automatically creates a `<base_dir>/<project-slug>/` subfolder. |
 | `inspect_web_target` | Inspect a landing page or dashboard in WebKit (`WKWebView`), reusing persisted logged-in cookies or logging in with Keychain secrets. Detects `landing_page` vs `dashboard` vs `auth_wall`, headings, nav links, widgets, and CTAs. |
 | `generate_demo_storyboard` | Automatically research a URL and generate a timed JSON storyboard (`landing_tour` or `dashboard_walkthrough`) with scroll/hover/click steps and zoom focus points. |
 | `generate_demo_video` | One-shot 60fps WebKit choreography + **Action123 4K 60fps MP4** export (gradient background, rounded corners, auto-zoom, smoothed vector cursor, click ripples). |
@@ -49,11 +50,16 @@ Release binary:
   "mcpServers": {
     "action123": {
       "command": "/Users/neftali/Documents/projects/personal/action123/.build/release/Action123MCP",
-      "args": []
+      "args": [],
+      "env": {
+        "ACTION123_OUTPUT_DIR": "~/Movies/Action123"
+      }
     }
   }
 }
 ```
+
+> **Per-Project Folders:** By default (unless `output_path` is passed explicitly), `Action123MCP` automatically creates `<ACTION123_OUTPUT_DIR>/<project_name-or-host>/` and saves `demo-<timestamp>.mp4` and `cover-<timestamp>.png` inside that project's folder. You can also change the base folder anytime with `configure_output_directory`.
 
 ---
 

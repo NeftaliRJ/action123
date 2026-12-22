@@ -77,6 +77,8 @@ final class MCPServer: @unchecked Sendable {
             switch name {
             case "manage_demo_secrets":
                 text = try handleSecrets(args: args)
+            case "configure_output_directory":
+                text = try handleOutputConfig(args: args)
             case "inspect_web_target":
                 text = try await handleInspectWeb(args: args)
             case "generate_demo_storyboard":
@@ -128,6 +130,26 @@ final class MCPServer: @unchecked Sendable {
         }
     }
 
+    private func handleOutputConfig(args: [String: Any]) throws -> String {
+        let action = (args["action"] as? String) ?? "get"
+        switch action {
+        case "get":
+            let dir = OutputConfig.currentBaseDirectory()
+            return jsonString([
+                "base_directory": dir.path,
+                "env_override": ProcessInfo.processInfo.environment["ACTION123_OUTPUT_DIR"] ?? ""
+            ])
+        case "set":
+            guard let path = args["output_dir"] as? String, !path.isEmpty else {
+                throw NSError(domain: "Action123MCP", code: 12, userInfo: [NSLocalizedDescriptionKey: "'output_dir' is required for action='set'."])
+            }
+            let url = try OutputConfig.setBaseDirectory(path)
+            return jsonString(["status": "updated", "base_directory": url.path])
+        default:
+            throw NSError(domain: "Action123MCP", code: 13, userInfo: [NSLocalizedDescriptionKey: "Unsupported action: \(action)"])
+        }
+    }
+
     private func handleInspectWeb(args: [String: Any]) async throws -> String {
         guard let url = args["url"] as? String else {
             throw NSError(domain: "Action123MCP", code: 6, userInfo: [NSLocalizedDescriptionKey: "'url' is required."])
@@ -170,10 +192,15 @@ final class MCPServer: @unchecked Sendable {
         guard let url = args["url"] as? String else {
             throw NSError(domain: "Action123MCP", code: 8, userInfo: [NSLocalizedDescriptionKey: "'url' is required."])
         }
-        let outputPath = (args["output_path"] as? String)
-            ?? FileManager.default.homeDirectoryForCurrentUser
-                .appendingPathComponent("Desktop/Action123-Demo-\(Int(Date().timeIntervalSince1970)).mp4").path
-        let destinationURL = URL(fileURLWithPath: outputPath)
+        let dest = try OutputConfig.resolveDestination(
+            explicitOutputPath: args["output_path"] as? String,
+            outputDirOverride: args["output_dir"] as? String,
+            projectName: args["project_name"] as? String,
+            urlString: url,
+            prefix: "demo",
+            fileExtension: "mp4"
+        )
+        let destinationURL = dest.fileURL
         let login = parseLogin(args["login"])
         let description = args["product_description"] as? String
         let demoStyle = (args["demo_style"] as? String) ?? "auto"
@@ -214,6 +241,7 @@ final class MCPServer: @unchecked Sendable {
 
         return jsonString([
             "status": "exported",
+            "project_dir": dest.projectDir.path,
             "output_path": result.outputURL.path,
             "duration_seconds": result.duration,
             "auto_zoom_segments": result.zoomCount,
@@ -226,10 +254,15 @@ final class MCPServer: @unchecked Sendable {
         guard let url = args["url"] as? String else {
             throw NSError(domain: "Action123MCP", code: 9, userInfo: [NSLocalizedDescriptionKey: "'url' is required."])
         }
-        let outputPath = (args["output_path"] as? String)
-            ?? FileManager.default.homeDirectoryForCurrentUser
-                .appendingPathComponent("Desktop/Action123-Cover-\(Int(Date().timeIntervalSince1970)).png").path
-        let destinationURL = URL(fileURLWithPath: outputPath)
+        let dest = try OutputConfig.resolveDestination(
+            explicitOutputPath: args["output_path"] as? String,
+            outputDirOverride: args["output_dir"] as? String,
+            projectName: args["project_name"] as? String,
+            urlString: url,
+            prefix: "cover",
+            fileExtension: "png"
+        )
+        let destinationURL = dest.fileURL
         let login = parseLogin(args["login"])
         let scrollY = (args["scroll_y"] as? Double) ?? 0
         let style = parseCanvasStyle(args["style"] as? [String: Any], resolution: args["resolution"] as? String)
@@ -249,6 +282,7 @@ final class MCPServer: @unchecked Sendable {
 
         return jsonString([
             "status": "exported",
+            "project_dir": dest.projectDir.path,
             "output_path": result.outputURL.path,
             "resolution": "\(Int(result.size.width))x\(Int(result.size.height))",
             "format": "png"
@@ -257,10 +291,15 @@ final class MCPServer: @unchecked Sendable {
 
     private func handleRecordScreenDemo(args: [String: Any]) async throws -> String {
         let duration = max(1.0, min((args["duration_seconds"] as? Double) ?? 8.0, 120.0))
-        let outputPath = (args["output_path"] as? String)
-            ?? FileManager.default.homeDirectoryForCurrentUser
-                .appendingPathComponent("Desktop/Action123-Screen-\(Int(Date().timeIntervalSince1970)).mp4").path
-        let destinationURL = URL(fileURLWithPath: outputPath)
+        let dest = try OutputConfig.resolveDestination(
+            explicitOutputPath: args["output_path"] as? String,
+            outputDirOverride: args["output_dir"] as? String,
+            projectName: args["project_name"] as? String,
+            urlString: nil,
+            prefix: "screen",
+            fileExtension: "mp4"
+        )
+        let destinationURL = dest.fileURL
         let style = parseCanvasStyle(args["style"] as? [String: Any], resolution: args["resolution"] as? String)
 
         let session = try await MainActor.run { () -> Task<RecordingSession, Error> in
@@ -291,6 +330,7 @@ final class MCPServer: @unchecked Sendable {
 
         return jsonString([
             "status": "exported",
+            "project_dir": dest.projectDir.path,
             "output_path": destinationURL.path,
             "duration_seconds": session.duration,
             "auto_zoom_segments": session.zoomSegments.count,
@@ -389,6 +429,18 @@ final class MCPServer: @unchecked Sendable {
                 ]
             ],
             [
+                "name": "configure_output_directory",
+                "description": "Get or set the default base directory where per-project folders (videos and cover images) are saved. Can also be overridden via ACTION123_OUTPUT_DIR env var.",
+                "inputSchema": [
+                    "type": "object",
+                    "properties": [
+                        "action": ["type": "string", "enum": ["get", "set"]],
+                        "output_dir": ["type": "string", "description": "Base folder path when action='set'"]
+                    ],
+                    "required": ["action"]
+                ]
+            ],
+            [
                 "name": "inspect_web_target",
                 "description": "Inspect a landing page or web dashboard using WebKit (persisting logged-in session cookies or using Keychain secrets) to discover headings, navigation, widgets, CTAs, and auth walls.",
                 "inputSchema": [
@@ -432,6 +484,8 @@ final class MCPServer: @unchecked Sendable {
                     "type": "object",
                     "properties": [
                         "url": ["type": "string"],
+                        "project_name": ["type": "string", "description": "Optional project folder name (auto-derived from URL if omitted)"],
+                        "output_dir": ["type": "string", "description": "Optional base output directory override"],
                         "output_path": ["type": "string"],
                         "product_description": ["type": "string"],
                         "demo_style": ["type": "string", "enum": ["auto", "landing_tour", "dashboard_walkthrough"]],
@@ -457,6 +511,8 @@ final class MCPServer: @unchecked Sendable {
                     "type": "object",
                     "properties": [
                         "url": ["type": "string"],
+                        "project_name": ["type": "string", "description": "Optional project folder name (auto-derived from URL if omitted)"],
+                        "output_dir": ["type": "string", "description": "Optional base output directory override"],
                         "output_path": ["type": "string"],
                         "scroll_y": ["type": "number", "description": "Vertical scroll offset in pixels (default 0 for Home/Hero)"],
                         "resolution": ["type": "string", "enum": ["4k", "1080p"]],
@@ -482,6 +538,8 @@ final class MCPServer: @unchecked Sendable {
                     "type": "object",
                     "properties": [
                         "duration_seconds": ["type": "number"],
+                        "project_name": ["type": "string", "description": "Optional project folder name"],
+                        "output_dir": ["type": "string", "description": "Optional base output directory override"],
                         "output_path": ["type": "string"],
                         "resolution": ["type": "string", "enum": ["4k", "1080p"]],
                         "style": ["type": "object"]
