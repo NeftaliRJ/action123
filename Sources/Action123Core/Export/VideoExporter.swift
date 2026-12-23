@@ -50,6 +50,19 @@ public final class VideoExporter: @unchecked Sendable {
 
     public init() {}
 
+    private func detailedError(_ error: Error?, fallback: String) -> String {
+        guard let error else { return fallback }
+        let ns = error as NSError
+        var parts = ["\(ns.localizedDescription) [\(ns.domain) code \(ns.code)]"]
+        if let underlying = ns.userInfo[NSUnderlyingErrorKey] as? NSError {
+            parts.append("underlying: \(underlying.localizedDescription) [\(underlying.domain) code \(underlying.code)]")
+        }
+        if let reason = ns.localizedFailureReason, !reason.isEmpty {
+            parts.append("reason: \(reason)")
+        }
+        return parts.joined(separator: " — ")
+    }
+
     public func export(
         session: RecordingSession,
         events: [CursorEvent],
@@ -82,7 +95,9 @@ public final class VideoExporter: @unchecked Sendable {
                 kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA
             ]
         )
-        readerOutput.alwaysCopiesSampleData = false
+        // For oversized intermediates (e.g. 5760x3600 HEVC), copying sample data prevents
+        // VideoToolbox hardware decoder surface-pool exhaustion ("Cannot Decode").
+        readerOutput.alwaysCopiesSampleData = session.captureSize.width > 4096 || session.captureSize.height > 2500
         guard reader.canAdd(readerOutput) else {
             throw ExportError.writerFailed("Cannot read the source video track.")
         }
@@ -119,10 +134,10 @@ public final class VideoExporter: @unchecked Sendable {
         }
         writer.add(writerInput)
         guard reader.startReading() else {
-            throw ExportError.writerFailed(reader.error?.localizedDescription ?? "Cannot start reading.")
+            throw ExportError.writerFailed(detailedError(reader.error, fallback: "Cannot start reading."))
         }
         guard writer.startWriting() else {
-            throw ExportError.writerFailed(writer.error?.localizedDescription ?? "Cannot start writing.")
+            throw ExportError.writerFailed(detailedError(writer.error, fallback: "Cannot start writing."))
         }
         defer {
             if reader.status == .reading { reader.cancelReading() }
@@ -136,9 +151,15 @@ public final class VideoExporter: @unchecked Sendable {
         let trimmedDuration = max(trimEnd - trimStart, 0.1)
         let playback = EditedPlayback(session)
 
-        var next = readerOutput.copyNextSampleBuffer()
+        var next: CMSampleBuffer? = autoreleasepool { readerOutput.copyNextSampleBuffer() }
+        if next == nil && reader.status == .failed {
+            throw ExportError.writerFailed(detailedError(reader.error, fallback: "Cannot decode the source video."))
+        }
         guard var current = next, trimEnd > trimStart else { throw ExportError.noVideoTrack }
-        next = readerOutput.copyNextSampleBuffer()
+        next = autoreleasepool { readerOutput.copyNextSampleBuffer() }
+        if next == nil && reader.status == .failed {
+            throw ExportError.writerFailed(detailedError(reader.error, fallback: "Cannot decode the source video."))
+        }
         let duration = playback.duration
         guard duration > 0 else { throw ExportError.writerFailed("The selection contains only removed pauses.") }
         let frameCount = Int(ceil(duration * 60))
@@ -147,54 +168,60 @@ public final class VideoExporter: @unchecked Sendable {
             let seconds = playback.sourceTime(at: outPTS.seconds)
             while let sample = next, sample.presentationTimeStamp.seconds <= seconds {
                 current = sample
-                next = readerOutput.copyNextSampleBuffer()
+                next = autoreleasepool { readerOutput.copyNextSampleBuffer() }
+                if next == nil && reader.status == .failed {
+                    throw ExportError.writerFailed(detailedError(reader.error, fallback: "Cannot decode the source video at frame \(index)."))
+                }
             }
             guard let pixelBuffer = current.imageBuffer else { throw ExportError.noVideoTrack }
 
             try Task.checkCancellation()
             while !writerInput.isReadyForMoreMediaData {
                 guard writer.status == .writing else {
-                    throw ExportError.writerFailed(writer.error?.localizedDescription ?? "Writer stopped unexpectedly.")
+                    throw ExportError.writerFailed(detailedError(writer.error, fallback: "Writer stopped unexpectedly at frame \(index)."))
                 }
                 try await Task.sleep(nanoseconds: 2_000_000)
             }
 
-            let composited = compositor.frame(
-                rawBuffer: pixelBuffer,
-                at: seconds,
-                sourceTime: current.presentationTimeStamp.seconds,
-                session: session,
-                events: events,
-                outputSize: outputSize
-            )
+            let sourceTime = current.presentationTimeStamp.seconds
+            try autoreleasepool {
+                let composited = compositor.frame(
+                    rawBuffer: pixelBuffer,
+                    at: seconds,
+                    sourceTime: sourceTime,
+                    session: session,
+                    events: events,
+                    outputSize: outputSize
+                )
 
-            var outBuffer: CVPixelBuffer?
-            guard let pool = adaptor.pixelBufferPool,
-                  CVPixelBufferPoolCreatePixelBuffer(nil, pool, &outBuffer) == kCVReturnSuccess,
-                  let outBuffer else {
-                throw ExportError.writerFailed("Cannot allocate an output frame.")
-            }
-            ciContext.render(
-                composited,
-                to: outBuffer,
-                bounds: CGRect(origin: .zero, size: outputSize),
-                colorSpace: CGColorSpace(name: CGColorSpace.sRGB)
-            )
-            guard adaptor.append(outBuffer, withPresentationTime: outPTS) else {
-                throw ExportError.writerFailed(writer.error?.localizedDescription ?? "Cannot append an output frame.")
+                var outBuffer: CVPixelBuffer?
+                guard let pool = adaptor.pixelBufferPool,
+                      CVPixelBufferPoolCreatePixelBuffer(nil, pool, &outBuffer) == kCVReturnSuccess,
+                      let outBuffer else {
+                    throw ExportError.writerFailed("Cannot allocate an output frame at frame \(index).")
+                }
+                ciContext.render(
+                    composited,
+                    to: outBuffer,
+                    bounds: CGRect(origin: .zero, size: outputSize),
+                    colorSpace: CGColorSpace(name: CGColorSpace.sRGB)
+                )
+                guard adaptor.append(outBuffer, withPresentationTime: outPTS) else {
+                    throw ExportError.writerFailed(detailedError(writer.error, fallback: "Cannot append output frame \(index)."))
+                }
             }
 
             progressHandler(min((seconds - trimStart) / trimmedDuration, 0.99))
         }
 
         if reader.status == .failed {
-            throw ExportError.writerFailed(reader.error?.localizedDescription ?? "Cannot decode the source video.")
+            throw ExportError.writerFailed(detailedError(reader.error, fallback: "Cannot decode the source video."))
         }
         writer.endSession(atSourceTime: CMTime(seconds: duration, preferredTimescale: 60_000))
         writerInput.markAsFinished()
         await writer.finishWriting()
         if writer.status != .completed {
-            throw ExportError.writerFailed(writer.error?.localizedDescription ?? "Unknown error")
+            throw ExportError.writerFailed(detailedError(writer.error, fallback: "Unknown writer error"))
         }
         let audioTracks = try await asset.loadTracks(withMediaType: .audio)
         let finalURL = destinationURL.deletingLastPathComponent()

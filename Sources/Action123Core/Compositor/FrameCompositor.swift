@@ -66,6 +66,40 @@ public final class FrameCompositor {
             source = cropped.transformed(by: scaleBack)
         }
 
+        // Subtle directional motion blur during fast zoom/pan transitions
+        if session.style.motionBlurEnabled != false {
+            let delta = MotionEngine.cameraMotionDelta(at: time, segments: session.zoomSegments, enabled: session.style.autoZoomEnabled, events: events)
+            let speed = hypot(delta.dx, delta.dy) + delta.dScale * 0.5
+            if speed > 0.004 {
+                let radius = min(speed * 110.0, 7.0)
+                let angle = atan2(-delta.dy, delta.dx)
+                source = source
+                    .clampedToExtent()
+                    .applyingFilter("CIMotionBlur", parameters: [
+                        kCIInputRadiusKey: radius,
+                        kCIInputAngleKey: angle
+                    ])
+                    .cropped(to: srcExtent)
+            }
+        }
+
+        // Brief page transition soften/crossfade
+        if let transitions = session.pageTransitions {
+            for tr in transitions {
+                let half = tr.duration * 0.5
+                let dist = abs(time - tr.time)
+                if dist < half && half > 0.001 {
+                    let intensity = 1.0 - (dist / half)
+                    let blurRadius = intensity * 14.0
+                    source = source
+                        .clampedToExtent()
+                        .applyingFilter("CIGaussianBlur", parameters: [kCIInputRadiusKey: blurRadius])
+                        .cropped(to: srcExtent)
+                    break
+                }
+            }
+        }
+
         // 2. Fit source into padded canvas
         let designSize = session.style.aspectRatio.exportSize
         let designScale = min(outputSize.width / designSize.width, outputSize.height / designSize.height)
@@ -125,25 +159,53 @@ public final class FrameCompositor {
 
         if session.style.cursorStyle != .hidden,
            let cursor = MotionEngine.smoothedCursor(at: time, events: events, enabled: session.style.cursorSmoothingEnabled) {
-            let center = position(x: cursor.x, y: cursor.y)
-            let cursorScale = (session.style.cursorScale ?? 1) * designScale
-            if session.style.cursorStyle == .pointer, let pointer {
-                let scale = cursorScale / Self.pointerDensity
-                let image = pointer
-                    .transformed(by: CGAffineTransform(scaleX: scale, y: scale))
-                    .transformed(by: CGAffineTransform(
-                        translationX: center.x - 6 * cursorScale,
-                        y: center.y - pointer.extent.height * scale + 6 * cursorScale
-                    ))
-                overlays = image.composited(over: overlays)
-            } else if session.style.cursorStyle == .circle,
-                      let dot = CIFilter(name: "CIRoundedRectangleGenerator", parameters: [
-                          "inputExtent": CIVector(cgRect: CGRect(x: center.x - 6 * cursorScale, y: center.y - 6 * cursorScale,
-                                                                     width: 12 * cursorScale, height: 12 * cursorScale)),
-                          "inputRadius": 6 * cursorScale,
-                          "inputColor": CIColor.white
-                      ])?.outputImage {
-                overlays = dot.composited(over: overlays)
+            let opacity = MotionEngine.cursorOpacity(at: time, events: events)
+            if opacity > 0.01 {
+                let center = position(x: cursor.x, y: cursor.y)
+                let clickDip = MotionEngine.cursorClickScale(at: time, events: events)
+                let cursorScale = (session.style.cursorScale ?? 1) * designScale * clickDip
+
+                var cursorLayer: CIImage?
+                if session.style.cursorStyle == .pointer, let pointer {
+                    let scale = cursorScale / Self.pointerDensity
+                    cursorLayer = pointer
+                        .transformed(by: CGAffineTransform(scaleX: scale, y: scale))
+                        .transformed(by: CGAffineTransform(
+                            translationX: center.x - 6 * cursorScale,
+                            y: center.y - pointer.extent.height * scale + 6 * cursorScale
+                        ))
+                } else if session.style.cursorStyle == .circle {
+                    cursorLayer = CIFilter(name: "CIRoundedRectangleGenerator", parameters: [
+                        "inputExtent": CIVector(cgRect: CGRect(x: center.x - 6 * cursorScale, y: center.y - 6 * cursorScale,
+                                                                   width: 12 * cursorScale, height: 12 * cursorScale)),
+                        "inputRadius": 6 * cursorScale,
+                        "inputColor": CIColor.white
+                    ])?.outputImage
+                }
+
+                if var cursorLayer {
+                    // Subtle cursor motion blur during fast travel
+                    if session.style.motionBlurEnabled != false,
+                       let prevCursor = MotionEngine.smoothedCursor(at: max(0, time - 1.0 / 60.0), events: events, enabled: session.style.cursorSmoothingEnabled) {
+                        let prevPos = position(x: prevCursor.x, y: prevCursor.y)
+                        let dx = center.x - prevPos.x
+                        let dy = center.y - prevPos.y
+                        let dist = hypot(dx, dy)
+                        if dist > 4.0 * designScale {
+                            let blurR = min(dist * 0.28, 10.0 * designScale)
+                            cursorLayer = cursorLayer.applyingFilter("CIMotionBlur", parameters: [
+                                kCIInputRadiusKey: blurR,
+                                kCIInputAngleKey: atan2(dy, dx)
+                            ])
+                        }
+                    }
+                    if opacity < 0.999 {
+                        cursorLayer = cursorLayer.applyingFilter("CIColorMatrix", parameters: [
+                            "inputAVector": CIVector(x: 0, y: 0, z: 0, w: opacity)
+                        ])
+                    }
+                    overlays = cursorLayer.composited(over: overlays)
+                }
             }
         }
 
@@ -182,6 +244,46 @@ public final class FrameCompositor {
                 result = badge.transformed(by: placement).composited(over: result)
             }
         }
+
+        // Captions overlay (max 6 words, smooth fade + slide, avoids active focus)
+        if session.style.showCaptions != false,
+           let captions = session.captionSegments,
+           let activeCap = captions.first(where: { time >= $0.startTime && time <= $0.endTime }) {
+            let fade = 0.25
+            let inP = min(max((time - activeCap.startTime) / fade, 0), 1)
+            let outP = min(max((activeCap.endTime - time) / fade, 0), 1)
+            let env = MotionEngine.easeInOut(min(inP, outP))
+            let slide = CGFloat(1.0 - env) * (-12.0 * designScale)
+            if let capImg = CaptionOverlay.renderCaption(
+                text: activeCap.text,
+                alpha: env,
+                slideOffset: slide,
+                focusY: cam.scale > 1.05 ? cam.focusY : 0.5,
+                outputSize: outputSize,
+                designScale: designScale
+            ) {
+                result = capImg.composited(over: result)
+            }
+        }
+
+        // Optional intro / outro title cards (outro stays opaque at the end without fading back to the page)
+        if let cards = session.titleCards,
+           let activeCard = cards.first(where: { time >= $0.startTime && time <= $0.endTime }) {
+            let fade = 0.35
+            let inP = min(max((time - activeCard.startTime) / fade, 0), 1)
+            let shouldFadeOut = (activeCard.fadeOut ?? true) && (activeCard.endTime < session.duration - 0.05)
+            let outP = shouldFadeOut ? min(max((activeCard.endTime - time) / fade, 0), 1) : 1.0
+            let env = MotionEngine.easeInOut(min(inP, outP))
+            if let cardImg = CaptionOverlay.renderTitleCard(
+                card: activeCard,
+                alpha: env,
+                outputSize: outputSize,
+                designScale: designScale
+            ) {
+                result = cardImg.composited(over: result)
+            }
+        }
+
         return result.cropped(to: outputRect)
     }
 

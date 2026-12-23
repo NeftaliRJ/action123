@@ -1,0 +1,155 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<title>Action123 Test Product App</title>
+<style>
+  body { font-family: -apple-system, BlinkMacSystemFont, sans-serif; margin: 0; padding: 32px; background: #0f172a; color: #f8fafc; }
+  header { display: flex; align-items: center; justify-content: space-between; margin-bottom: 28px; }
+  .menu-wrap { position: relative; display: inline-block; }
+  .menu-btn { background: #1e293b; color: #fff; border: 1px solid #334155; padding: 10px 18px; border-radius: 8px; cursor: pointer; transition: background-color 300ms ease, transform 300ms ease; }
+  .menu-btn:hover { background: #10b981; transform: translateY(-2px); }
+  .dropdown-panel { display: none; position: absolute; top: 46px; left: 0; background: #1e293b; border: 1px solid #475569; border-radius: 8px; padding: 12px; width: 200px; z-index: 20; }
+  .menu-wrap:hover .dropdown-panel, .dropdown-panel.open { display: block; }
+
+  .tabs { display: flex; gap: 10px; margin: 20px 0; }
+  .tab-btn { background: #1e293b; color: #cbd5e1; border: none; padding: 10px 16px; border-radius: 8px; cursor: pointer; }
+  .tab-btn.active { background: #6366f1; color: #fff; }
+  .tab-panel { padding: 20px; background: #1e293b; border-radius: 12px; opacity: 1; transition: opacity 300ms ease, transform 300ms ease; }
+  .tab-panel.hidden { display: none; opacity: 0; }
+
+  .transition-box { width: 160px; height: 48px; background: #3b82f6; border-radius: 8px; display: flex; align-items: center; justify-content: center; transition: transform 300ms linear, background-color 300ms linear; cursor: pointer; margin: 16px 0; }
+  .transition-box.moved { transform: translateX(240px); background: #ef4444; }
+
+  .accordion-btn { background: #1e293b; color: #fff; border: 1px solid #334155; padding: 12px 16px; width: 100%; text-align: left; border-radius: 8px; cursor: pointer; margin-top: 16px; }
+  .accordion-body { display: none; padding: 14px; background: #172033; border-radius: 0 0 8px 8px; }
+  .accordion-body.open { display: block; }
+
+  .tooltip-host { position: relative; display: inline-block; margin: 18px 0; padding: 10px 14px; background: #1e293b; border-radius: 8px; }
+  .tooltip-bubble { opacity: 0; visibility: hidden; position: absolute; bottom: 120%; left: 0; background: #10b981; color: #04131c; font-weight: 600; padding: 8px 12px; border-radius: 6px; white-space: nowrap; transition: opacity 300ms ease; }
+  .tooltip-host:hover .tooltip-bubble { opacity: 1; visibility: visible; }
+
+  .form-card { margin-top: 20px; padding: 20px; background: #1e293b; border-radius: 12px; max-width: 440px; }
+  .form-card input, .form-card select { width: 100%; padding: 10px; margin: 8px 0; border-radius: 6px; border: 1px solid #475569; background: #0f172a; color: #fff; box-sizing: border-box; }
+
+  .modal-overlay { display: none; position: fixed; inset: 0; background: transparent; align-items: center; justify-content: center; z-index: 1050; opacity: 0; transition: opacity 0.15s linear; }
+  .modal-overlay.show { display: flex; opacity: 1; }
+  .modal-backdrop { position: fixed; inset: 0; background: #000; opacity: 0; z-index: 1040; transition: opacity 0.15s linear; }
+  .modal-backdrop.show { opacity: 0.5; }
+  .modal-card { background: #1e293b; padding: 28px; border-radius: 14px; width: 380px; border: 1px solid #475569; z-index: 1055; }
+</style>
+</head>
+<body>
+  <header>
+    <h1>Action123 Demo Fixture</h1>
+    <div class="menu-wrap">
+      <button id="menu-trigger" class="menu-btn" aria-haspopup="menu">Product Menu</button>
+      <div id="menu-dropdown" class="dropdown-panel">
+        <div>Analytics Dashboard</div>
+        <div>Automation Rules</div>
+      </div>
+    </div>
+  </header>
+
+  <div class="tabs" role="tablist">
+    <button id="tab-overview" class="tab-btn active" role="tab">Overview</button>
+    <button id="tab-reports" class="tab-btn" role="tab">Live Reports</button>
+  </div>
+  <div id="panel-overview" class="tab-panel">Overview KPIs: 99.98% uptime, 4.2x conversion lift.</div>
+  <div id="panel-reports" class="tab-panel hidden">Live Reports Panel: Real-time revenue $128,450 (+34%).</div>
+
+  <div id="animate-trigger" class="transition-box">Animate 300ms</div>
+
+  <button id="open-modal-btn" class="menu-btn" data-modal="true" aria-haspopup="dialog">Open Feature Modal</button>
+
+  <button id="accordion-trigger" class="accordion-btn" aria-expanded="false">How does virtual clock sync work?</button>
+  <div id="accordion-panel" class="accordion-body">Every CSS transition and JS timer advances exactly 16.67 ms per captured frame.</div>
+
+  <div id="chart-tooltip" class="tooltip-host" data-tooltip="true">
+    Revenue Chart Hover
+    <div id="tooltip-box" class="tooltip-bubble">Q4 Revenue: $420,000 (+42%)</div>
+  </div>
+
+  <form id="demo-form" class="form-card">
+    <h3>Quick Lead Form</h3>
+    <input id="lead-name" type="text" placeholder="Your full name" />
+    <select id="lead-plan">
+      <option value="starter">Starter Plan</option>
+      <option value="pro">Pro Plan</option>
+      <option value="enterprise">Enterprise Plan</option>
+    </select>
+    <button id="lead-submit" type="submit" class="menu-btn">Submit Lead</button>
+  </form>
+
+  <div id="feature-modal" class="modal modal-overlay" role="dialog" aria-modal="true">
+    <div class="modal-card">
+      <h2>Feature Spotlight</h2>
+      <p>Automated 4K 60fps product demos with synchronized framing.</p>
+      <button id="close-modal-btn" class="menu-btn modal-close" data-bs-dismiss="modal" aria-label="Close">Close</button>
+    </div>
+  </div>
+
+<script>
+  window.__formSubmitted = false;
+  document.getElementById('demo-form').addEventListener('submit', (e) => {
+    e.preventDefault();
+    window.__formSubmitted = true;
+    document.body.dataset.formSubmitted = 'true';
+  });
+  document.getElementById('tab-reports').addEventListener('click', () => {
+    document.getElementById('tab-overview').classList.remove('active');
+    document.getElementById('tab-reports').classList.add('active');
+    document.getElementById('panel-overview').classList.add('hidden');
+    document.getElementById('panel-reports').classList.remove('hidden');
+  });
+  document.getElementById('animate-trigger').addEventListener('click', () => {
+    document.getElementById('animate-trigger').classList.toggle('moved');
+  });
+  let fixtureBackdrop = null;
+  document.getElementById('open-modal-btn').addEventListener('click', () => {
+    const modal = document.getElementById('feature-modal');
+    if (fixtureBackdrop) fixtureBackdrop.remove();
+    fixtureBackdrop = document.createElement('div');
+    fixtureBackdrop.className = 'modal-backdrop fade';
+    document.body.appendChild(fixtureBackdrop);
+    document.body.classList.add('modal-open');
+    void fixtureBackdrop.offsetWidth;
+    fixtureBackdrop.classList.add('show');
+    fixtureBackdrop.addEventListener('transitionend', () => {
+      modal.style.display = 'flex';
+      void modal.offsetWidth;
+      modal.classList.add('show');
+    }, { once: true });
+  });
+  function closeFixtureModal() {
+    const modal = document.getElementById('feature-modal');
+    if (!modal.classList.contains('show')) return;
+    modal.classList.remove('show');
+    modal.addEventListener('transitionend', () => {
+      modal.style.display = 'none';
+      if (fixtureBackdrop) {
+        const bd = fixtureBackdrop;
+        bd.classList.remove('show');
+        bd.addEventListener('transitionend', () => {
+          bd.remove();
+          if (fixtureBackdrop === bd) fixtureBackdrop = null;
+          document.body.classList.remove('modal-open');
+        }, { once: true });
+      }
+    }, { once: true });
+  }
+  document.getElementById('close-modal-btn').addEventListener('click', closeFixtureModal);
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape') closeFixtureModal();
+  });
+  document.getElementById('accordion-trigger').addEventListener('click', () => {
+    const body = document.getElementById('accordion-panel');
+    const open = body.classList.toggle('open');
+    document.getElementById('accordion-trigger').setAttribute('aria-expanded', String(open));
+  });
+  document.getElementById('menu-trigger').addEventListener('click', () => {
+    document.getElementById('menu-dropdown').classList.toggle('open');
+  });
+</script>
+</body>
+</html>

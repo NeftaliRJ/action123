@@ -37,7 +37,7 @@ let package = Package(
         ),
         .testTarget(
             name: "Action123Tests",
-            dependencies: ["Action123Core"]
+            dependencies: ["Action123Core", "Action123MCP"]
         )
     ]
 )

@@ -36,6 +36,8 @@ public struct ZoomSegment: Codable, Identifiable, Sendable {
     public var focusY: Double
     public var followsCursor: Bool?
     public var zoomScale: Double
+    public var zoomInDuration: TimeInterval?
+    public var zoomOutDuration: TimeInterval?
 
     public init(
         id: UUID = UUID(),
@@ -44,7 +46,9 @@ public struct ZoomSegment: Codable, Identifiable, Sendable {
         focusX: Double,
         focusY: Double,
         followsCursor: Bool? = true,
-        zoomScale: Double = 1.65
+        zoomScale: Double = 1.65,
+        zoomInDuration: TimeInterval? = nil,
+        zoomOutDuration: TimeInterval? = nil
     ) {
         self.id = id
         self.startTime = startTime
@@ -53,6 +57,8 @@ public struct ZoomSegment: Codable, Identifiable, Sendable {
         self.focusY = focusY
         self.followsCursor = followsCursor
         self.zoomScale = zoomScale
+        self.zoomInDuration = zoomInDuration
+        self.zoomOutDuration = zoomOutDuration
     }
 }
 
@@ -151,6 +157,8 @@ public struct CanvasStyle: Codable, Sendable {
     public var autoZoomEnabled: Bool = true
     public var cursorSmoothingEnabled: Bool = true
     public var zoomScale: Double = 1.65
+    public var showCaptions: Bool?
+    public var motionBlurEnabled: Bool?
 
     public var activeResolution: ResolutionPreset {
         get { resolution ?? .uhd4K }
@@ -172,6 +180,56 @@ public struct WebcamFrame: Codable, Sendable {
     let length: Int
 }
 
+public struct CaptionSegment: Codable, Sendable {
+    public let startTime: TimeInterval
+    public let endTime: TimeInterval
+    public let text: String
+
+    public init(startTime: TimeInterval, endTime: TimeInterval, text: String) {
+        self.startTime = startTime
+        self.endTime = endTime
+        self.text = text
+    }
+}
+
+public struct TitleCardData: Codable, Sendable {
+    public let startTime: TimeInterval
+    public let endTime: TimeInterval
+    public let title: String
+    public let subtitle: String?
+    public let cta: String?
+    public let logoPath: String?
+    public let fadeOut: Bool?
+
+    public init(
+        startTime: TimeInterval,
+        endTime: TimeInterval,
+        title: String,
+        subtitle: String? = nil,
+        cta: String? = nil,
+        logoPath: String? = nil,
+        fadeOut: Bool? = true
+    ) {
+        self.startTime = startTime
+        self.endTime = endTime
+        self.title = title
+        self.subtitle = subtitle
+        self.cta = cta
+        self.logoPath = logoPath
+        self.fadeOut = fadeOut
+    }
+}
+
+public struct PageTransition: Codable, Sendable {
+    public let time: TimeInterval
+    public let duration: TimeInterval
+
+    public init(time: TimeInterval, duration: TimeInterval = 0.30) {
+        self.time = time
+        self.duration = duration
+    }
+}
+
 /// Metadata bundle for a completed raw recording session.
 public struct RecordingSession: Codable, Identifiable, Sendable {
     public let id: UUID
@@ -190,6 +248,9 @@ public struct RecordingSession: Codable, Identifiable, Sendable {
     public var trimStart: TimeInterval
     public var trimEnd: TimeInterval
     public var playbackSpeed: Double
+    public var captionSegments: [CaptionSegment]?
+    public var titleCards: [TitleCardData]?
+    public var pageTransitions: [PageTransition]?
 
     public init(
         id: UUID = UUID(),
@@ -202,7 +263,10 @@ public struct RecordingSession: Codable, Identifiable, Sendable {
         style: CanvasStyle = CanvasStyle(),
         trimStart: TimeInterval = 0,
         trimEnd: TimeInterval? = nil,
-        playbackSpeed: Double = 1.0
+        playbackSpeed: Double = 1.0,
+        captionSegments: [CaptionSegment]? = nil,
+        titleCards: [TitleCardData]? = nil,
+        pageTransitions: [PageTransition]? = nil
     ) {
         self.id = id
         self.createdAt = createdAt
@@ -215,5 +279,8 @@ public struct RecordingSession: Codable, Identifiable, Sendable {
         self.trimStart = trimStart
         self.trimEnd = trimEnd ?? duration
         self.playbackSpeed = playbackSpeed
+        self.captionSegments = captionSegments
+        self.titleCards = titleCards
+        self.pageTransitions = pageTransitions
     }
 }

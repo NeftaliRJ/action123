@@ -1,6 +1,7 @@
 import Foundation
 import Testing
 @testable import Action123Core
+@testable import Action123MCP
 
 @Test func cameraFollowsPointerInsideZoom() {
     var segment = ZoomSegment(startTime: 0, endTime: 4, focusX: 0.5, focusY: 0.5)
@@ -34,4 +35,824 @@ import Testing
     #expect(playback.sourceTime(at: 3) == 9)
     session.cutSilence = false
     #expect(EditedPlayback(session).duration == 4)
+}
+
+@Test func choreographyZoomStartsAfterCursorArrivesAndReturnsToOne() throws {
+    let target = CGPoint(x: 0.75, y: 0.4)
+    let plan = DemoChoreographer.planSelectorStep(
+        startTime: 0,
+        requestedDuration: 1.0,
+        targetPoint: target,
+        zoomScale: 1.5,
+        moveDuration: 0.8,
+        zoomDelay: 0.15,
+        zoomInDuration: 0.7,
+        zoomOutDuration: 0.6,
+        holdDuration: 0.8,
+        continuingSameSelector: false,
+        holdingForNextSameSelector: false,
+        clickAtEndForNavigation: false
+    )
+
+    let seg = try #require(plan.zoomSegment)
+    #expect(abs(plan.totalDuration - 3.05) < 0.001)
+
+    for t in [0.0, 0.4, 0.8, 0.94] {
+        let cam = MotionEngine.cameraState(at: t, segments: [seg], enabled: true)
+        #expect(abs(cam.scale - 1.0) < 0.0001)
+    }
+
+    #expect(abs(plan.actionTime - (0.8 + 0.15 + 0.7)) < 0.001)
+    let camAtClick = MotionEngine.cameraState(at: plan.actionTime, segments: [seg], enabled: true)
+    #expect(abs(camAtClick.scale - 1.5) < 0.001)
+    #expect(abs(camAtClick.focusX - target.x) < 0.001)
+    #expect(abs(camAtClick.focusY - target.y) < 0.001)
+
+    let camAtEnd = MotionEngine.cameraState(at: plan.totalDuration, segments: [seg], enabled: true)
+    #expect(abs(camAtEnd.scale - 1.0) < 0.0001)
+}
+
+@Test func legacyZoomSegmentDecodesAndUsesDefaultTransition() throws {
+    let legacyJSON = """
+    {
+      "id": "11111111-1111-1111-1111-111111111111",
+      "startTime": 1.0,
+      "endTime": 4.0,
+      "focusX": 0.3,
+      "focusY": 0.7,
+      "zoomScale": 1.65
+    }
+    """.data(using: .utf8)!
+
+    let decoded = try JSONDecoder().decode(ZoomSegment.self, from: legacyJSON)
+    #expect(decoded.zoomInDuration == nil)
+    #expect(decoded.zoomOutDuration == nil)
+
+    let camMid = MotionEngine.cameraState(at: 2.0, segments: [decoded], enabled: true)
+    #expect(abs(camMid.scale - 1.65) < 0.001)
+    let camBefore = MotionEngine.cameraState(at: 0.99, segments: [decoded], enabled: true)
+    #expect(abs(camBefore.scale - 1.0) < 0.001)
+}
+
+// Point #4: Scoped hide_selectors CSS must NOT hide all .modal-backdrop elements globally
+@Test func hideSelectorsCSSScopesBootstrapBackdropToHiddenModal() {
+    let css = HideSelectorsCSS.build(selectors: ["#promoModal", ".cookie-banner"])
+    #expect(css.contains("#promoModal { display: none !important; }"))
+    #expect(css.contains(".cookie-banner { display: none !important; }"))
+    #expect(css.contains(".a123-hidden-backdrop { display: none !important; }"))
+    #expect(css.contains("body.a123-restore-scroll { overflow: auto !important; padding-right: 0 !important; }"))
+    #expect(!css.contains(".modal-backdrop {"))
+
+    let plain = HideSelectorsCSS.build(selectors: [".cookie-banner"])
+    #expect(!plain.contains(".a123-hidden-backdrop"))
+}
+
+@Test func cursorIdleAutoHideAndClickShrink() {
+    let events = [
+        CursorEvent(timestamp: 0.0, normalizedX: 0.2, normalizedY: 0.2, kind: .move),
+        CursorEvent(timestamp: 0.5, normalizedX: 0.6, normalizedY: 0.5, kind: .move),
+        CursorEvent(timestamp: 0.5, normalizedX: 0.6, normalizedY: 0.5, kind: .leftClick),
+        CursorEvent(timestamp: 2.5, normalizedX: 0.6, normalizedY: 0.5, kind: .move)
+    ]
+    #expect(MotionEngine.cursorClickScale(at: 0.59, events: events) < 0.9)
+    #expect(MotionEngine.cursorClickScale(at: 0.8, events: events) == 1.0)
+    #expect(MotionEngine.cursorOpacity(at: 1.0, events: events) == 1.0)
+    #expect(MotionEngine.cursorOpacity(at: 2.4, events: events) == 0.0)
+}
+
+// Point #2: Continuous direct pan with max frame-to-frame scale delta <= 0.06 and no pan before cursor moves
+@Test func directPanBetweenNearbyZoomsIsContinuousAndWaitsForCursor() {
+    let segA = ZoomSegment(startTime: 1.0, endTime: 3.0, focusX: 0.3, focusY: 0.4, followsCursor: false, zoomScale: 1.5)
+    let segB = ZoomSegment(startTime: 3.4, endTime: 6.0, focusX: 0.55, focusY: 0.45, followsCursor: false, zoomScale: 1.5)
+    let events = [
+        CursorEvent(timestamp: 1.0, normalizedX: 0.3, normalizedY: 0.4, kind: .move),
+        CursorEvent(timestamp: 3.0, normalizedX: 0.3, normalizedY: 0.4, kind: .move),
+        CursorEvent(timestamp: 3.1, normalizedX: 0.3, normalizedY: 0.4, kind: .move),
+        CursorEvent(timestamp: 3.15, normalizedX: 0.35, normalizedY: 0.41, kind: .move),
+        CursorEvent(timestamp: 3.4, normalizedX: 0.55, normalizedY: 0.45, kind: .move)
+    ]
+
+    var prev = MotionEngine.cameraState(at: 0.0, segments: [segA, segB], enabled: true, events: events)
+    var maxDeltaScale = 0.0
+    for frame in 1...(Int(6.5 * 60)) {
+        let t = Double(frame) / 60.0
+        let cam = MotionEngine.cameraState(at: t, segments: [segA, segB], enabled: true, events: events)
+        let delta = abs(cam.scale - prev.scale)
+        maxDeltaScale = max(maxDeltaScale, delta)
+        #expect(delta <= 0.06)
+        prev = cam
+    }
+    #expect(maxDeltaScale <= 0.06)
+
+    // Pan must not start before cursor begins moving (t = 3.15)
+    let beforeEnd = MotionEngine.cameraState(at: 2.70, segments: [segA, segB], enabled: true, events: events)
+    #expect(abs(beforeEnd.scale - 1.5) < 0.001)
+    #expect(abs(beforeEnd.focusX - 0.3) < 0.001)
+
+    let beforeCursorMoves = MotionEngine.cameraState(at: 3.05, segments: [segA, segB], enabled: true, events: events)
+    #expect(abs(beforeCursorMoves.scale - 1.5) < 0.001)
+    #expect(abs(beforeCursorMoves.focusX - 0.3) < 0.001)
+
+    let midPan = MotionEngine.cameraState(at: 3.275, segments: [segA, segB], enabled: true, events: events)
+    #expect(abs(midPan.scale - 1.5) < 0.001)
+    #expect(midPan.focusX > 0.35 && midPan.focusX < 0.50)
+}
+
+@Test func captionSanitizerLimitsToSixWords() {
+    let trimmed = CaptionOverlay.sanitize("One two three four five six seven eight")
+    #expect(trimmed == "One two three four five six")
+}
+
+// Point #6: ProductStoryDirector localization, human labels, field-aware fill, link click nav, modal close, max 1 form, site CTA
+@Test func productStoryDirectorSpanishLabelsLinkNavModalCloseAndSingleForm() {
+    let rootURL = "https://secorse.com.mx/"
+    let servicesURL = "https://secorse.com.mx/servicios"
+
+    let modalInter = ExploredInteraction(
+        pageUrl: rootURL,
+        selector: "#openInfoBtn",
+        interactionType: "modal",
+        label: "modal",
+        whatChanged: "revealed",
+        resultSelector: "#infoModal",
+        visualChangeSize: 0.35,
+        interestScore: 88.0,
+        closeSelector: "#infoModal .btn-close"
+    )
+    let hoverCard = ExploredInteraction(
+        pageUrl: rootURL,
+        selector: ".service-card-1",
+        interactionType: "hover_card",
+        label: "Seguridad Industrial",
+        whatChanged: "styled",
+        resultSelector: ".service-card-1",
+        visualChangeSize: 0.14,
+        interestScore: 76.0
+    )
+    let form1Email = ExploredInteraction(
+        pageUrl: rootURL,
+        selector: "#correo-input",
+        interactionType: "form_input",
+        label: "Correo electrónico",
+        whatChanged: "value_updated",
+        resultSelector: "#correo-input",
+        visualChangeSize: 0.04,
+        interestScore: 70.0,
+        fieldKind: "email",
+        formSelector: "#form-contacto"
+    )
+    let form2Phone = ExploredInteraction(
+        pageUrl: servicesURL,
+        selector: "#tel-cotizar",
+        interactionType: "form_input",
+        label: "Teléfono",
+        whatChanged: "value_updated",
+        resultSelector: "#tel-cotizar",
+        visualChangeSize: 0.04,
+        interestScore: 69.0,
+        fieldKind: "phone",
+        formSelector: "#form-cotizar"
+    )
+    let servicesTab = ExploredInteraction(
+        pageUrl: servicesURL,
+        selector: "#tab-capacitacion",
+        interactionType: "tab",
+        label: "Capacitación",
+        whatChanged: "revealed",
+        resultSelector: "#panel-capacitacion",
+        visualChangeSize: 0.28,
+        interestScore: 82.0
+    )
+
+    let report = WebExplorationReport(
+        rootUrl: rootURL,
+        pagesVisited: 2,
+        discardedPages: [],
+        pages: [
+            ExploredPage(
+                url: rootURL,
+                title: "Secorse | Seguridad Industrial",
+                pageType: "landing_page",
+                headings: ["Protección integral para tu empresa"],
+                overlays: [],
+                interactions: [modalInter, hoverCard, form1Email],
+                language: "es",
+                primaryCtaText: "Solicitar cotización"
+            ),
+            ExploredPage(
+                url: servicesURL,
+                title: "Servicios | Secorse",
+                pageType: "landing_page",
+                headings: ["Nuestros servicios"],
+                overlays: [],
+                interactions: [servicesTab, form2Phone],
+                language: "es",
+                navLinkSelector: "nav a[href='/servicios']",
+                navLinkFromUrl: rootURL,
+                navLinkLabel: "Servicios"
+            )
+        ],
+        topInteractions: [modalInter, servicesTab, hoverCard, form1Email, form2Phone],
+        language: "es"
+    )
+
+    let story = ProductStoryDirector.buildStory(from: report)
+    let allSteps = story.scenes.flatMap(\.steps)
+
+    // Language & site-specific closing CTA
+    #expect(story.title.contains("Historia de producto"))
+    #expect(story.scenes.last?.title == "Cierre")
+    #expect(story.outroCard?.title == "Secorse")
+    #expect(story.outroCard?.cta == "Solicitar cotización")
+    #expect(!(story.scenes.last?.caption.contains("Ready to get started") ?? false))
+
+    // Never uses raw IDs or "modal" as labels
+    for scene in story.scenes {
+        #expect(scene.title.lowercased() != "modal")
+        #expect(!scene.caption.lowercased().contains("modal"))
+        #expect(!scene.caption.contains("#"))
+    }
+
+    // Page change clicks visible link instead of direct navigate
+    #expect(allSteps.contains(where: { $0.action == .click && $0.selector == "nav a[href='/servicios']" }))
+    #expect(!allSteps.contains(where: { $0.action == .navigate }))
+
+    // Modal is closed right after opening
+    if let modalIdx = allSteps.firstIndex(where: { $0.selector == "#openInfoBtn" }) {
+        let nextStep = allSteps[modalIdx + 1]
+        #expect(nextStep.action == .click && nextStep.selector == "#infoModal .btn-close")
+    } else {
+        Issue.record("Expected modal step in storyboard")
+    }
+
+    // Point #1: Maximum one form per video (respecting max 2 root interactions), value matches the chosen field's kind
+    let formSteps = allSteps.filter { $0.action == .typeText || $0.action == .selectOption }
+    #expect(formSteps.count == 1)
+    let usesForm1 = formSteps.contains(where: { $0.selector == "#correo-input" })
+    let usesForm2 = formSteps.contains(where: { $0.selector == "#tel-cotizar" })
+    #expect(usesForm1 != usesForm2)
+    if let typed = formSteps.first {
+        if typed.selector == "#correo-input" {
+            #expect(typed.text?.contains("@ejemplo.com") == true)
+        } else if typed.selector == "#tel-cotizar" {
+            #expect(typed.text?.contains("+52") == true)
+        }
+    }
+
+    // Field-aware dummy values across all supported field kinds
+    #expect(VirtualClockScript.dummyFormValue(fieldKind: "name", language: "es") == "Ana Martínez")
+    #expect(VirtualClockScript.dummyFormValue(fieldKind: "email", language: "es")?.contains("@") == true)
+    #expect(VirtualClockScript.dummyFormValue(fieldKind: "phone", language: "es")?.contains("+52") == true)
+    #expect(VirtualClockScript.dummyFormValue(fieldKind: "number", language: "es") == "25")
+    #expect(VirtualClockScript.dummyFormValue(fieldKind: "city", language: "es") == "Ciudad de México")
+    #expect(VirtualClockScript.dummyFormValue(fieldKind: "message", language: "es")?.contains("servicios") == true)
+}
+
+// Point #7: Typeless <button> inside <form> is always blocked regardless of text, and submit event is canceled
+@Test func safetyGuardBlocksTypelessButtonInsideFormRegardlessOfText() {
+    #expect(VirtualClockScript.isBlockedInteractiveAction(
+        text: "Continuar",
+        href: nil,
+        inputType: "",
+        tagName: "button",
+        isInsideForm: true,
+        allowSubmit: false
+    ) == true)
+
+    #expect(VirtualClockScript.isBlockedInteractiveAction(
+        text: "Next Step",
+        href: nil,
+        inputType: nil,
+        tagName: "BUTTON",
+        isInsideForm: true,
+        allowSubmit: false
+    ) == true)
+
+    #expect(VirtualClockScript.isBlockedInteractiveAction(
+        text: "Continuar",
+        href: nil,
+        inputType: "button",
+        tagName: "button",
+        isInsideForm: true,
+        allowSubmit: false
+    ) == false)
+
+    #expect(VirtualClockScript.isBlockedInteractiveAction(
+        text: "Continuar",
+        href: nil,
+        inputType: "",
+        tagName: "button",
+        isInsideForm: true,
+        allowSubmit: true
+    ) == false)
+
+    #expect(VirtualClockScript.documentStartJS.contains("addEventListener('submit'"))
+    #expect(VirtualClockScript.documentStartJS.contains("e.preventDefault()"))
+}
+
+// Point #2 & #3: MutationObserver classList guard & never hide more backdrops than open hidden modals
+@Test func scopedHideSelectorsScriptGuardsMutationsAndCapsHiddenBackdrops() {
+    let js = VirtualClockScript.buildScopedHideSelectorsJS(
+        selectorsJSON: "[\"#myModal\"]",
+        cssJSON: "\"#myModal { display: none !important; }\""
+    )
+    // Point #2: checks contains() before add/remove so MutationObserver cannot loop infinitely
+    #expect(js.contains("!el.classList.contains(cls)"))
+    #expect(js.contains("el.classList.contains(cls)"))
+    #expect(js.contains("if (syncing) return;"))
+    // Point #3: caps hidden backdrops strictly at hiddenOpenCount and un-hides any excess
+    #expect(js.contains("hiddenBackdrops.length > hiddenOpenCount"))
+    #expect(js.contains("let needed = hiddenOpenCount - hiddenBackdrops.length"))
+}
+
+// Point #5: Language detection prefers conclusive visible text and falls back to <html lang> only when inconclusive
+@Test func languageDetectionPrefersVisibleTextOverHtmlLang() {
+    let spanishVisible = "Inicio Servicios Nosotros Seguridad Industrial y Capacitación para empresas en México. Solicitar cotización."
+    #expect(VirtualClockScript.detectLanguage(visibleText: spanishVisible, htmlLang: "en") == "es")
+
+    let englishVisible = "Home Features Pricing Analytics Dashboard for your team. Start free trial and explore workflows."
+    #expect(VirtualClockScript.detectLanguage(visibleText: englishVisible, htmlLang: "es") == "en")
+
+    let neutralVisible = "Secorse 9001"
+    #expect(VirtualClockScript.detectLanguage(visibleText: neutralVisible, htmlLang: "es-MX") == "es")
+    #expect(VirtualClockScript.detectLanguage(visibleText: neutralVisible, htmlLang: "en-US") == "en")
+}
+
+// Point #6: Skip empty search/iframes/reCAPTCHA, max 2 distinct form fields, prioritize Recharts, ban Details/Filter/Buscar... (0)
+@Test func productStoryDirectorFilteringChartPriorityDistinctFieldsAndCleanLabels() {
+    let url = "https://dashboard.example.com/"
+    let emptySearch = ExploredInteraction(
+        pageUrl: url, selector: "#search-empty", interactionType: "search",
+        label: "Buscar... (0)", whatChanged: "value_updated", resultSelector: "#search-empty",
+        visualChangeSize: 0.03, interestScore: 85.0
+    )
+    let iframeInter = ExploredInteraction(
+        pageUrl: url, selector: "iframe#promo", interactionType: "click",
+        label: "Video", whatChanged: "styled", resultSelector: "iframe#promo",
+        visualChangeSize: 0.25, interestScore: 90.0
+    )
+    let recaptchaInter = ExploredInteraction(
+        pageUrl: url, selector: ".g-recaptcha", interactionType: "click",
+        label: "Verificación", whatChanged: "styled", resultSelector: ".g-recaptcha",
+        visualChangeSize: 0.20, interestScore: 88.0
+    )
+    let rechartsBar = ExploredInteraction(
+        pageUrl: url, selector: ".recharts-bar-rectangle", interactionType: "chart_tooltip",
+        label: "Ingresos mensuales", whatChanged: "tooltip", resultSelector: ".recharts-wrapper",
+        visualChangeSize: 0.22, interestScore: 72.0
+    )
+    let badDetailsModal = ExploredInteraction(
+        pageUrl: url, selector: "#btn-det", interactionType: "modal",
+        label: "Details", whatChanged: "revealed", resultSelector: "#dlg-1",
+        visualChangeSize: 0.18, interestScore: 68.0, closeSelector: "#dlg-1 .close"
+    )
+    let badFilterSelect = ExploredInteraction(
+        pageUrl: url, selector: "#sel-flt", interactionType: "select",
+        label: "Filter", whatChanged: "value_updated", resultSelector: "#sel-flt",
+        visualChangeSize: 0.08, interestScore: 64.0
+    )
+    let fName1 = ExploredInteraction(
+        pageUrl: url, selector: "#first-name", interactionType: "form_input",
+        label: "Nombre", whatChanged: "value_updated", resultSelector: "#first-name",
+        visualChangeSize: 0.04, interestScore: 66.0, fieldKind: "name", formSelector: "#lead-form"
+    )
+    let fNameDup = ExploredInteraction(
+        pageUrl: url, selector: "#last-name", interactionType: "form_input",
+        label: "Apellido", whatChanged: "value_updated", resultSelector: "#last-name",
+        visualChangeSize: 0.04, interestScore: 65.0, fieldKind: "name", formSelector: "#lead-form"
+    )
+    let fEmail = ExploredInteraction(
+        pageUrl: url, selector: "#email-field", interactionType: "form_input",
+        label: "Correo", whatChanged: "value_updated", resultSelector: "#email-field",
+        visualChangeSize: 0.04, interestScore: 63.0, fieldKind: "email", formSelector: "#lead-form"
+    )
+    let fPhone = ExploredInteraction(
+        pageUrl: url, selector: "#phone-field", interactionType: "form_input",
+        label: "Teléfono", whatChanged: "value_updated", resultSelector: "#phone-field",
+        visualChangeSize: 0.04, interestScore: 62.0, fieldKind: "phone", formSelector: "#lead-form"
+    )
+
+    let report = WebExplorationReport(
+        rootUrl: url,
+        pagesVisited: 1,
+        discardedPages: [],
+        pages: [
+            ExploredPage(
+                url: url,
+                title: "Métricas | Mi Empresa",
+                pageType: "dashboard",
+                headings: ["Panel de métricas y servicios para empresas"],
+                overlays: [],
+                interactions: [emptySearch, iframeInter, recaptchaInter, rechartsBar, badDetailsModal, badFilterSelect, fName1, fNameDup, fEmail, fPhone],
+                language: "en", // deliberately mismatched <html lang="en"> to verify visible Spanish wins
+                primaryCtaText: "Solicitar demo"
+            )
+        ],
+        topInteractions: [iframeInter, recaptchaInter, emptySearch, rechartsBar, badDetailsModal, fName1, fNameDup, badFilterSelect, fEmail, fPhone],
+        language: "en"
+    )
+
+    let story = ProductStoryDirector.buildStory(from: report)
+    let steps = story.scenes.flatMap(\.steps)
+
+    // Visible Spanish overrides mismatched <html lang="en">
+    #expect(story.title.contains("Historia de producto"))
+
+    // Never includes empty search, iframe, or reCAPTCHA
+    #expect(!steps.contains(where: { $0.selector == "#search-empty" }))
+    #expect(!steps.contains(where: { $0.selector == "iframe#promo" }))
+    #expect(!steps.contains(where: { $0.selector == ".g-recaptcha" }))
+
+    // Prioritizes Recharts tooltip interaction
+    #expect(steps.contains(where: { $0.selector == ".recharts-bar-rectangle" && $0.action == .hover }))
+    #expect(story.scenes.contains(where: { $0.title.contains("Momento clave") && $0.title.contains("Ingresos mensuales") }))
+
+    // Max 3 distinct fields per form (including select_option) and never repeating the same fieldKind (name)
+    let formSteps = steps.filter { $0.action == .typeText || $0.action == .selectOption }
+    #expect(formSteps.count <= 3)
+    #expect(!formSteps.contains(where: { $0.selector == "#last-name" }))
+
+    // Banned labels never appear
+    for scene in story.scenes {
+        let joined = "\(scene.title) \(scene.caption)".lowercased()
+        #expect(!joined.contains("details"))
+        #expect(!joined.contains("filter"))
+        #expect(!joined.contains("buscar... (0)"))
+        #expect(!joined.contains("(0)"))
+    }
+    #expect(VirtualClockScript.sanitizeHumanLabel("Details", fallback: "Información") == "Información")
+    #expect(VirtualClockScript.sanitizeHumanLabel("Filter", fallback: "Opciones") == "Opciones")
+    #expect(VirtualClockScript.sanitizeHumanLabel("Buscar... (0)", fallback: "Buscador") == "Buscador")
+}
+
+// Point #1: Strict unique selector generator requires querySelectorAll(sel).length === 1 and anchors to nearest ancestor #id
+@Test func strictUniqueSelectorGeneratorRequiresSingleMatchAcrossDOM() {
+    let js = VirtualClockScript.uniqueSelectorHelperJS
+    #expect(js.contains("document.querySelectorAll(sel)"))
+    #expect(js.contains("list.length === 1 && list[0] === el"))
+    #expect(js.contains("'data-bs-target'"))
+    #expect(js.contains("'href'"))
+    #expect(js.contains("'aria-label'"))
+    #expect(js.contains("'data-bs-dismiss'"))
+}
+
+// Point #2 & #3: Virtual clock controls new/chained transitions deterministically from 0ms without real-time skips
+@Test func virtualClockControlsChainedTransitionsDeterministically() {
+    let js = VirtualClockScript.documentStartJS
+    #expect(js.contains("captureNewAnimations"))
+    #expect(js.contains("addEventListener('transitionrun'"))
+    #expect(js.contains("anim.__a123Controlled = true"))
+    #expect(js.contains("anim.__a123Time = 0"))
+    #expect(js.contains("anim.finish()"))
+}
+
+// Point #4: Smart form field values (bank, credit/account/folio, state) and nil for unrecognized fields
+@Test func formFieldInferenceBankAccountStateAndRejectsUnknown() {
+    #expect(VirtualClockScript.inferFieldKind(fieldName: "banco", label: "Institución financiera") == "bank")
+    #expect(VirtualClockScript.dummyFormValue(fieldName: "banco", label: "Banco", language: "es") == "BBVA")
+
+    #expect(VirtualClockScript.inferFieldKind(fieldId: "num_credito", placeholder: "Número de crédito o folio") == "account_number")
+    #expect(VirtualClockScript.dummyFormValue(fieldId: "folio_cuenta", label: "Número de cuenta", language: "es") == "4815 2034 7721")
+
+    #expect(VirtualClockScript.inferFieldKind(fieldName: "estado", label: "Estado de la república") == "state")
+    #expect(VirtualClockScript.dummyFormValue(fieldName: "estado", label: "Estado", language: "es") == "Coahuila")
+
+    // Person name is ONLY returned for explicit name fields
+    #expect(VirtualClockScript.dummyFormValue(fieldName: "nombre", label: "Nombre completo", language: "es") == "Ana Martínez")
+    #expect(VirtualClockScript.inferFieldKind(fieldName: "codigo_interno_xyz", fieldId: "x99", placeholder: "Dato interno", label: "Clave interna") == nil)
+    #expect(VirtualClockScript.dummyFormValue(fieldName: "codigo_interno_xyz", fieldId: "x99", placeholder: "Dato interno", label: "Clave interna", language: "es") == nil)
+}
+
+// Point #5, #6, #7: Skip empty-table pages, max 2 chart hovers, max 1 modal, >=3 content pages, real titles, no mid-sentence cutoffs, action/domain CTA
+@Test func productStoryDirectorEmptyPagesVarietyRealTitlesAndDomainCTA() {
+    let root = "https://secorse.com.mx/"
+    let stats = "https://secorse.com.mx/estadisticas"
+    let news = "https://secorse.com.mx/noticias"
+    let emptyList = "https://secorse.com.mx/registros-vacios"
+
+    let modal1 = ExploredInteraction(pageUrl: root, selector: "#btn-m1", interactionType: "modal", label: "Certificación ISO 9001", whatChanged: "revealed", resultSelector: "#Modal9001", visualChangeSize: 0.35, interestScore: 86, closeSelector: "#Modal9001 .modal-footer button")
+    let modal2 = ExploredInteraction(pageUrl: root, selector: "#btn-m2", interactionType: "modal", label: "Certificación ISO 27001", whatChanged: "revealed", resultSelector: "#Modal27001", visualChangeSize: 0.35, interestScore: 85, closeSelector: "#Modal27001 .modal-footer button")
+
+    let chart1 = ExploredInteraction(pageUrl: stats, selector: ".recharts-sector:nth-of-type(1)", interactionType: "chart_tooltip", label: "Recuperación mensual", whatChanged: "tooltip", resultSelector: "#chart-1", visualChangeSize: 0.25, interestScore: 90, groupKey: "#chart-1", tooltipText: "Enero: 42%")
+    let chart1Dup = ExploredInteraction(pageUrl: stats, selector: ".recharts-sector:nth-of-type(2)", interactionType: "chart_tooltip", label: "Recuperación mensual", whatChanged: "tooltip", resultSelector: "#chart-1", visualChangeSize: 0.25, interestScore: 89, groupKey: "#chart-1", tooltipText: "Enero: 42%")
+    let chart2 = ExploredInteraction(pageUrl: stats, selector: ".recharts-sector:nth-of-type(3)", interactionType: "chart_tooltip", label: "Recuperación trimestral", whatChanged: "tooltip", resultSelector: "#chart-1", visualChangeSize: 0.25, interestScore: 88, groupKey: "#chart-1", tooltipText: "Febrero: 58%")
+    let chart3 = ExploredInteraction(pageUrl: stats, selector: ".recharts-sector:nth-of-type(4)", interactionType: "chart_tooltip", label: "Recuperación anual", whatChanged: "tooltip", resultSelector: "#chart-1", visualChangeSize: 0.25, interestScore: 87, groupKey: "#chart-1", tooltipText: "Marzo: 71%")
+
+    let newsCard = ExploredInteraction(pageUrl: news, selector: "article:nth-of-type(1)", interactionType: "hover_card", label: "Noticias recientes", whatChanged: "styled", resultSelector: "article:nth-of-type(1)", visualChangeSize: 0.15, interestScore: 70)
+    let emptyPageBtn = ExploredInteraction(pageUrl: emptyList, selector: "#empty-btn", interactionType: "tab", label: "Registros", whatChanged: "revealed", resultSelector: "#empty-tbl", visualChangeSize: 0.20, interestScore: 95)
+
+    let report = WebExplorationReport(
+        rootUrl: root,
+        pagesVisited: 4,
+        discardedPages: [],
+        pages: [
+            ExploredPage(url: root, title: "Administradora y recuperadora de cartera de créditos líder en México | Secorse", pageType: "landing_page", headings: ["Soluciones financieras para tu empresa"], overlays: [], interactions: [modal1, modal2], language: "es", primaryCtaText: "NOSOTROS"),
+            ExploredPage(url: stats, title: "Estadísticas | Secorse", pageType: "dashboard", headings: ["Estadísticas"], overlays: [], interactions: [chart1, chart1Dup, chart2, chart3], language: "es", navLinkSelector: "nav a[href='/estadisticas']", navLinkFromUrl: root, navLinkLabel: "Estadísticas"),
+            ExploredPage(url: news, title: "Noticias | Secorse", pageType: "landing_page", headings: ["Noticias"], overlays: [], interactions: [newsCard], language: "es", navLinkSelector: "nav a[href='/noticias']", navLinkFromUrl: root, navLinkLabel: "Noticias"),
+            ExploredPage(url: emptyList, title: "Registros | Secorse", pageType: "dashboard", headings: ["Registros"], overlays: [], interactions: [emptyPageBtn], language: "es", navLinkSelector: "nav a[href='/registros-vacios']", navLinkFromUrl: root, navLinkLabel: "Registros", hasEmptyMainTable: true)
+        ],
+        topInteractions: [emptyPageBtn, chart1, chart1Dup, chart2, chart3, modal1, modal2, newsCard],
+        language: "es"
+    )
+
+    let story = ProductStoryDirector.buildStory(from: report)
+    let steps = story.scenes.flatMap(\.steps)
+
+    // Point #5: Empty-table page is completely excluded
+    #expect(!steps.contains(where: { $0.selector == "#empty-btn" || $0.selector == "nav a[href='/registros-vacios']" }))
+
+    // Point #6: Max 1 modal per video
+    let modalOpens = steps.filter { $0.selector == "#btn-m1" || $0.selector == "#btn-m2" }
+    #expect(modalOpens.count == 1)
+
+    // Point #6: Max 2 hovers per chart and never repeating identical tooltip data ("Enero: 42%")
+    let chartHovers = steps.filter { ($0.selector ?? "").contains(".recharts-sector") }
+    #expect(chartHovers.count <= 2)
+    #expect(!chartHovers.contains(where: { $0.selector == ".recharts-sector:nth-of-type(2)" }))
+    #expect(!chartHovers.contains(where: { $0.selector == ".recharts-sector:nth-of-type(4)" }))
+
+    // Point #6: Visits >= 3 distinct content pages (root + Estadísticas + Noticias)
+    #expect(steps.contains(where: { $0.selector == "nav a[href='/estadisticas']" }))
+    #expect(steps.contains(where: { $0.selector == "nav a[href='/noticias']" }))
+
+    // Point #7: Brand is "Secorse" (not cut mid-phrase), CTA is domain "secorse.com.mx" (never "NOSOTROS"), no banned phrases
+    #expect(story.outroCard?.title == "Secorse")
+    #expect(story.outroCard?.cta == "secorse.com.mx")
+    #expect(!(story.outroCard?.cta?.uppercased().contains("NOSOTROS") ?? false))
+    #expect(CaptionOverlay.sanitize("Administradora y recuperadora de cartera de créditos", maxWords: 4) == "Administradora y recuperadora")
+    for scene in story.scenes {
+        let low = "\(scene.title) \(scene.caption)".lowercased()
+        #expect(!low.contains("ir a siguiente sección"))
+        #expect(!low.contains("vista ampliada"))
+        #expect(!low.contains("selector de vista"))
+        #expect(!low.contains("gráfica interactiva"))
+    }
+}
+
+// Point #2: Sentence case preserving acronyms, link label for navigation (never numeric KPI), field/select label (never page heading), modal title
+@Test func sentenceCaseAcronymsAndRealLabelsForNavSelectAndModal() {
+    #expect(VirtualClockScript.sentenceCasePreservingAcronyms("ADMINISTRACIÓN ESPECIAL") == "Administración especial")
+    #expect(VirtualClockScript.sentenceCasePreservingAcronyms("CERTIFICACIÓN ISO 9001") == "Certificación ISO 9001")
+    #expect(VirtualClockScript.sentenceCasePreservingAcronyms("CRÉDITO BBVA") == "Crédito BBVA")
+    #expect(VirtualClockScript.sentenceCasePreservingAcronyms("Política de Calidad") == "Política de Calidad")
+
+    let root = "https://example.mx/"
+    let stats = "https://example.mx/stadistics"
+
+    let modalInter = ExploredInteraction(
+        pageUrl: root, selector: "a[data-bs-target=\"#Modal9001\"]", interactionType: "modal",
+        label: "Política de Calidad", whatChanged: "revealed", resultSelector: "#Modal9001",
+        visualChangeSize: 0.35, interestScore: 88, closeSelector: "#Modal9001 button[data-bs-dismiss=\"modal\"]"
+    )
+    let selectInter = ExploredInteraction(
+        pageUrl: root, selector: "#tCredito", interactionType: "select",
+        label: "-- TIPO DE CRÉDITO --", whatChanged: "value_updated", resultSelector: "#tCredito",
+        visualChangeSize: 0.05, interestScore: 70, fieldKind: "select:tcredito", formSelector: "#f1"
+    )
+    let chartInter = ExploredInteraction(
+        pageUrl: stats, selector: ".recharts-sector:nth-of-type(1)", interactionType: "chart_tooltip",
+        label: "PROCEDIMIENTOS", whatChanged: "tooltip", resultSelector: "#chart-1",
+        visualChangeSize: 0.25, interestScore: 85, groupKey: "#chart-1", tooltipText: "Directa: 421"
+    )
+
+    let report = WebExplorationReport(
+        rootUrl: root, pagesVisited: 2, discardedPages: [],
+        pages: [
+            ExploredPage(url: root, title: "Secorse", pageType: "landing_page", headings: ["ADMINISTRACIÓN ESPECIAL"], overlays: [], interactions: [modalInter, selectInter], language: "es"),
+            ExploredPage(url: stats, title: "Sensor", pageType: "dashboard", headings: ["4355", "ESTADÍSTICAS"], overlays: [], interactions: [chartInter], language: "es", navLinkSelector: "nav a[href='/stadistics']", navLinkFromUrl: root, navLinkLabel: "ESTADÍSTICAS")
+        ],
+        topInteractions: [modalInter, chartInter, selectInter],
+        language: "es"
+    )
+
+    let story = ProductStoryDirector.buildStory(from: report)
+    let allSteps = story.scenes.flatMap(\.steps)
+
+    // Navigation step uses link label ("Estadísticas"), never numeric heading "4355"
+    let navStep = allSteps.first(where: { $0.selector == "nav a[href='/stadistics']" })
+    #expect(navStep?.caption?.contains("Estadísticas") == true)
+    #expect(navStep?.caption?.contains("4355") == false)
+
+    // Modal uses its title ("Política de Calidad"), not page heading
+    let modalStep = allSteps.first(where: { $0.selector == "a[data-bs-target=\"#Modal9001\"]" })
+    #expect(modalStep?.caption?.contains("Política de Calidad") == true)
+
+    // Select uses its clean option label ("Tipo de crédito") in sentence case, never page heading ("Administración especial")
+    let selectStep = allSteps.first(where: { $0.selector == "#tCredito" })
+    #expect(selectStep?.caption?.contains("Tipo de crédito") == true)
+    #expect(selectStep?.caption?.lowercased().contains("administración especial") == false)
+}
+
+// Point #3: select_option counts as a form field: 1 form per video, max 3 fields, never same field in 2 pages
+@Test func selectOptionCountsAsFormFieldSingleFormMaxThreeNoDuplicateAcrossPages() {
+    let root = "https://secorse.com.mx/"
+    let page2 = "https://secorse.com.mx/resuelve-credito"
+    let page3 = "https://secorse.com.mx/contacto"
+
+    let f1Sel = ExploredInteraction(pageUrl: root, selector: "#tCredito", interactionType: "select", label: "Tipo de crédito", whatChanged: "value_updated", resultSelector: "#tCredito", visualChangeSize: 0.05, interestScore: 80, fieldKind: "select:tcredito", formSelector: "#form-home")
+    let f1Num = ExploredInteraction(pageUrl: root, selector: "#nCredito", interactionType: "form_input", label: "Número de crédito", whatChanged: "value_updated", resultSelector: "#nCredito", visualChangeSize: 0.05, interestScore: 79, fieldKind: "account_number", formSelector: "#form-home")
+    let f1Bank = ExploredInteraction(pageUrl: root, selector: "#banco", interactionType: "form_input", label: "Banco", whatChanged: "value_updated", resultSelector: "#banco", visualChangeSize: 0.05, interestScore: 78, fieldKind: "bank", formSelector: "#form-home")
+    let f1State = ExploredInteraction(pageUrl: root, selector: "#estado", interactionType: "form_input", label: "Estado", whatChanged: "value_updated", resultSelector: "#estado", visualChangeSize: 0.05, interestScore: 77, fieldKind: "state", formSelector: "#form-home")
+
+    let p2DupSel = ExploredInteraction(pageUrl: page2, selector: "#tCredito", interactionType: "select", label: "Tipo de crédito", whatChanged: "value_updated", resultSelector: "#tCredito", visualChangeSize: 0.05, interestScore: 95, fieldKind: "select:tcredito", formSelector: "#form-resuelve")
+    let p3OtherSel = ExploredInteraction(pageUrl: page3, selector: "#tema", interactionType: "select", label: "Tema", whatChanged: "value_updated", resultSelector: "#tema", visualChangeSize: 0.05, interestScore: 94, fieldKind: "select:tema", formSelector: "#form-contacto")
+
+    let report = WebExplorationReport(
+        rootUrl: root, pagesVisited: 3, discardedPages: [],
+        pages: [
+            ExploredPage(url: root, title: "Secorse", pageType: "landing_page", headings: ["Soluciones financieras"], overlays: [], interactions: [f1Sel, f1Num, f1Bank, f1State], language: "es"),
+            ExploredPage(url: page2, title: "Resuelve tu crédito | Secorse", pageType: "landing_page", headings: ["Resuelve tu crédito"], overlays: [], interactions: [p2DupSel], language: "es", navLinkSelector: "nav a[href='/resuelve-credito']", navLinkFromUrl: root, navLinkLabel: "Resuelve tu crédito", isFormOnlyPage: true),
+            ExploredPage(url: page3, title: "Contacto | Secorse", pageType: "landing_page", headings: ["Contacto"], overlays: [], interactions: [p3OtherSel], language: "es", navLinkSelector: "nav a[href='/contacto']", navLinkFromUrl: root, navLinkLabel: "Contacto", isFormOnlyPage: true)
+        ],
+        topInteractions: [p2DupSel, p3OtherSel, f1Sel, f1Num, f1Bank, f1State],
+        language: "es"
+    )
+
+    let story = ProductStoryDirector.buildStory(from: report)
+    let steps = story.scenes.flatMap(\.steps)
+    let allFormSteps = steps.filter { $0.action == .typeText || $0.action == .selectOption }
+
+    // Max 3 fields total and strictly from ONE form (never mixing #form-home with #tema or #tCredito on another page)
+    #expect(allFormSteps.count >= 1 && allFormSteps.count <= 3)
+    let tCreditoCount = allFormSteps.filter { $0.selector == "#tCredito" }.count
+    #expect(tCreditoCount <= 1)
+    let usesHomeForm = allFormSteps.contains(where: { ["#nCredito", "#banco", "#estado"].contains($0.selector ?? "") })
+    let usesContactForm = allFormSteps.contains(where: { $0.selector == "#tema" })
+    #expect(!(usesHomeForm && usesContactForm))
+}
+
+// Point #4: Content pages (business lines, news) prioritized over form-only pages, using card hover instead of bare wait
+@Test func contentPagesPrioritizedOverFormPagesWithCardHovers() {
+    let root = "https://secorse.com.mx/"
+    let lines = "https://secorse.com.mx/lineas-de-negocio"
+    let news = "https://secorse.com.mx/noticias"
+    let contact = "https://secorse.com.mx/contacto"
+
+    let contactSelect = ExploredInteraction(pageUrl: contact, selector: "#tema", interactionType: "select", label: "Tema", whatChanged: "value_updated", resultSelector: "#tema", visualChangeSize: 0.05, interestScore: 75, fieldKind: "select:tema", formSelector: "#form-contacto")
+
+    let report = WebExplorationReport(
+        rootUrl: root, pagesVisited: 4, discardedPages: [],
+        pages: [
+            ExploredPage(url: root, title: "Secorse", pageType: "landing_page", headings: ["Soluciones financieras"], overlays: [], interactions: [], language: "es", contentCardSelectors: [".home-card-1"]),
+            ExploredPage(url: contact, title: "Contacto | Secorse", pageType: "landing_page", headings: ["Contacto"], overlays: [], interactions: [contactSelect], language: "es", navLinkSelector: "nav a[href='/contacto']", navLinkFromUrl: root, navLinkLabel: "Contacto", isFormOnlyPage: true),
+            ExploredPage(url: lines, title: "Líneas de negocio | Secorse", pageType: "landing_page", headings: ["Líneas de negocio"], overlays: [], interactions: [], language: "es", navLinkSelector: "nav a[href='/lineas-de-negocio']", navLinkFromUrl: root, navLinkLabel: "Líneas de negocio", isFormOnlyPage: false, contentCardSelectors: [".linea-card-1", ".linea-card-2"]),
+            ExploredPage(url: news, title: "Noticias | Secorse", pageType: "landing_page", headings: ["Noticias"], overlays: [], interactions: [], language: "es", navLinkSelector: "nav a[href='/noticias']", navLinkFromUrl: root, navLinkLabel: "Noticias", isFormOnlyPage: false, contentCardSelectors: [".noticia-card-1"])
+        ],
+        topInteractions: [contactSelect],
+        language: "es"
+    )
+
+    let story = ProductStoryDirector.buildStory(from: report)
+    let steps = story.scenes.flatMap(\.steps)
+
+    // Both content pages are visited and use hover on their cards (not bare wait!)
+    #expect(steps.contains(where: { $0.selector == "nav a[href='/lineas-de-negocio']" }))
+    #expect(steps.contains(where: { $0.selector == "nav a[href='/noticias']" }))
+    #expect(steps.contains(where: { $0.action == .hover && $0.selector == ".linea-card-1" }))
+    #expect(steps.contains(where: { $0.action == .hover && $0.selector == ".noticia-card-1" }))
+}
+
+// Point #5 & #6: Distribute hovers across distinct charts (donut + bar) and enforce >= 30s real duration without adding waits
+@Test func multipleChartsDistributeDonutAndBarAndMeetMinimumThirtySecondDuration() {
+    let root = "https://sensor.neftalirj.com/"
+    let stats = "https://sensor.neftalirj.com/stadistics"
+    let news = "https://sensor.neftalirj.com/noticias"
+    let about = "https://sensor.neftalirj.com/about-us"
+
+    let donut1 = ExploredInteraction(pageUrl: stats, selector: "#donut .recharts-sector:nth-of-type(1)", interactionType: "chart_tooltip", label: "Procedimientos", whatChanged: "tooltip", resultSelector: "#donut", visualChangeSize: 0.25, interestScore: 90, groupKey: "#donut", tooltipText: "Adjudicación directa: 421")
+    let donut2 = ExploredInteraction(pageUrl: stats, selector: "#donut .recharts-sector:nth-of-type(2)", interactionType: "chart_tooltip", label: "Procedimientos", whatChanged: "tooltip", resultSelector: "#donut", visualChangeSize: 0.25, interestScore: 89, groupKey: "#donut", tooltipText: "Invitación: 975")
+    let bar1 = ExploredInteraction(pageUrl: stats, selector: "#bars .recharts-bar-rectangle:nth-of-type(1)", interactionType: "chart_tooltip", label: "Contratos por año", whatChanged: "tooltip", resultSelector: "#bars", visualChangeSize: 0.28, interestScore: 88, groupKey: "#bars", tooltipText: "2024: 1,240 contratos")
+    let bar2 = ExploredInteraction(pageUrl: stats, selector: "#bars .recharts-bar-rectangle:nth-of-type(2)", interactionType: "chart_tooltip", label: "Contratos por año", whatChanged: "tooltip", resultSelector: "#bars", visualChangeSize: 0.28, interestScore: 87, groupKey: "#bars", tooltipText: "2025: 1,510 contratos")
+
+    let report = WebExplorationReport(
+        rootUrl: root, pagesVisited: 4, discardedPages: [],
+        pages: [
+            ExploredPage(url: root, title: "Sensor", pageType: "landing_page", headings: ["Periodismo de datos"], overlays: [], interactions: [], language: "es", contentCardSelectors: [".kpi-1"]),
+            ExploredPage(url: stats, title: "Estadísticas | Sensor", pageType: "dashboard", headings: ["Estadísticas"], overlays: [], interactions: [donut1, donut2, bar1, bar2], language: "es", navLinkSelector: "nav a[href='/stadistics']", navLinkFromUrl: root, navLinkLabel: "Estadísticas"),
+            ExploredPage(url: news, title: "Noticias | Sensor", pageType: "landing_page", headings: ["Noticias"], overlays: [], interactions: [], language: "es", navLinkSelector: "nav a[href='/noticias']", navLinkFromUrl: root, navLinkLabel: "Noticias", contentCardSelectors: [".news-card-1", ".news-card-2"]),
+            ExploredPage(url: about, title: "Quiénes somos | Sensor", pageType: "landing_page", headings: ["Quiénes somos"], overlays: [], interactions: [], language: "es", navLinkSelector: "nav a[href='/about-us']", navLinkFromUrl: root, navLinkLabel: "Quiénes somos", contentCardSelectors: [".team-card-1"])
+        ],
+        topInteractions: [donut1, donut2, bar1, bar2],
+        language: "es"
+    )
+
+    let story = ProductStoryDirector.buildStory(from: report)
+    let steps = story.scenes.flatMap(\.steps)
+
+    // Point #5: Both donut AND bar chart receive hovers
+    #expect(steps.contains(where: { $0.action == .hover && ($0.selector ?? "").contains("#donut") }))
+    #expect(steps.contains(where: { $0.action == .hover && ($0.selector ?? "").contains("#bars") }))
+
+    // Visits Noticias and Estadísticas
+    #expect(steps.contains(where: { $0.selector == "nav a[href='/stadistics']" }))
+    #expect(steps.contains(where: { $0.selector == "nav a[href='/noticias']" }))
+
+    // Point #6: Real estimated duration >= 30s without adding filler waits (only Hook + Closing waits)
+    let est = ProductStoryDirector.estimatedRealDuration(scenes: story.scenes, extraDuration: story.outroCard?.duration ?? 0)
+    #expect(est >= 30.0)
+    let waitCount = steps.filter { $0.action == .wait }.count
+    #expect(waitCount == 2)
+}
+
+// Polish #1: Modal without text title uses trigger section heading ("Certificaciones"), cover ignores below-fold headings
+@Test func modalUsesTriggerSectionHeadingAndCoverIgnoresBelowFoldHeadings() {
+    let root = "https://secorse.com.mx/"
+    let modalWithoutTextTitle = ExploredInteraction(
+        pageUrl: root,
+        selector: "a[data-bs-target=\"#Modal9001\"]",
+        interactionType: "modal",
+        label: "", // modal has image-only title
+        whatChanged: "revealed",
+        resultSelector: "#Modal9001",
+        visualChangeSize: 0.35,
+        interestScore: 88,
+        closeSelector: "#Modal9001 button[data-bs-dismiss=\"modal\"]",
+        sectionHeading: "CERTIFICACIONES"
+    )
+    let report = WebExplorationReport(
+        rootUrl: root,
+        pagesVisited: 1,
+        discardedPages: [],
+        pages: [
+            ExploredPage(
+                url: root,
+                title: "Administradora y recuperadora de cartera | Secorse",
+                pageType: "landing_page",
+                headings: ["ADMINISTRACIÓN ESPECIAL", "CERTIFICACIONES"],
+                overlays: [],
+                interactions: [modalWithoutTextTitle],
+                language: "es",
+                heroHeading: "" // no visible heading in first viewport -> must NOT pick below-fold "ADMINISTRACIÓN ESPECIAL"
+            )
+        ],
+        topInteractions: [modalWithoutTextTitle],
+        language: "es"
+    )
+
+    let story = ProductStoryDirector.buildStory(from: report)
+    #expect(story.scenes.first?.caption == "Descubre Secorse en acción")
+    #expect(!(story.scenes.first?.caption.lowercased().contains("administración especial") ?? false))
+    let modalScene = story.scenes.first(where: { $0.steps.contains(where: { $0.selector == "a[data-bs-target=\"#Modal9001\"]" }) })
+    #expect(modalScene?.title.contains("Certificaciones") == true)
+    #expect(modalScene?.caption.contains("Certificaciones") == true)
+}
+
+// Polish #2: Camera framing for chart element + visible tooltip never clips either rectangle
+@Test func chartZoomFramingContainsBothElementAndTooltipWithoutClipping() {
+    // Bar near left edge (2013/2014) + wide tooltip extending right/left
+    let barRect = CGRect(x: 0.08, y: 0.45, width: 0.06, height: 0.35)
+    let tooltipRect = CGRect(x: 0.02, y: 0.30, width: 0.45, height: 0.14)
+
+    let framed = VirtualClockScript.frameContainingElementAndTooltip(
+        elementRect: barRect,
+        tooltipRect: tooltipRect,
+        preferredScale: 1.8
+    )
+
+    // Visible normalized window under camera (focusX, focusY, scale)
+    let halfSpan = 0.5 / framed.zoomScale
+    let visMinX = framed.focusX - halfSpan
+    let visMaxX = framed.focusX + halfSpan
+    let visMinY = framed.focusY - halfSpan
+    let visMaxY = framed.focusY + halfSpan
+
+    // Both bar and full tooltip must fit completely inside the camera frame
+    #expect(visMinX <= Double(barRect.minX) + 0.001)
+    #expect(visMaxX >= Double(barRect.maxX) - 0.001)
+    #expect(visMinX <= Double(tooltipRect.minX) + 0.001)
+    #expect(visMaxX >= Double(tooltipRect.maxX) - 0.001)
+    #expect(visMinY <= Double(tooltipRect.minY) + 0.001)
+    #expect(visMaxY >= Double(barRect.maxY) - 0.001)
+    #expect(framed.zoomScale < 1.8) // Reduced zoom from 1.8 to prevent clipping
+}
+
+// Polish #3: Chart hover captions use actual tooltip data ("2014: 884 contratos") instead of repetitive "Métricas: ..."
+@Test func chartHoverCaptionsUseTooltipDataInsteadOfRepetitiveMetricsPrefix() {
+    #expect(VirtualClockScript.formatChartTooltipCaption(tooltipText: "2014 Contratos: 884", fallbackLabel: "Contratos") == "2014: 884 contratos")
+    #expect(VirtualClockScript.formatChartTooltipCaption(tooltipText: "ADJUDICACIÓN DIRECTA 421", fallbackLabel: "Procedimientos") == "Adjudicación directa: 421")
+
+    let url = "https://sensor.neftalirj.com/stadistics"
+    let d1 = ExploredInteraction(pageUrl: url, selector: "#d .recharts-sector:nth-of-type(1)", interactionType: "chart_tooltip", label: "Procedimientos", whatChanged: "tooltip", resultSelector: "#d", visualChangeSize: 0.25, interestScore: 90, groupKey: "#d", tooltipText: "ADJUDICACIÓN DIRECTA 421")
+    let d2 = ExploredInteraction(pageUrl: url, selector: "#d .recharts-sector:nth-of-type(2)", interactionType: "chart_tooltip", label: "Procedimientos", whatChanged: "tooltip", resultSelector: "#d", visualChangeSize: 0.25, interestScore: 89, groupKey: "#d", tooltipText: "LICITACIÓN PÚBLICA 2,845")
+    let b1 = ExploredInteraction(pageUrl: url, selector: "#b .recharts-bar-rectangle:nth-of-type(1)", interactionType: "chart_tooltip", label: "Contratos", whatChanged: "tooltip", resultSelector: "#b", visualChangeSize: 0.28, interestScore: 88, groupKey: "#b", tooltipText: "2014 Contratos: 884")
+
+    let report = WebExplorationReport(
+        rootUrl: url, pagesVisited: 1, discardedPages: [],
+        pages: [ExploredPage(url: url, title: "Estadísticas | Sensor", pageType: "dashboard", headings: ["Estadísticas"], overlays: [], interactions: [d1, d2, b1], language: "es", heroHeading: "Estadísticas")],
+        topInteractions: [d1, d2, b1],
+        language: "es"
+    )
+
+    let story = ProductStoryDirector.buildStory(from: report)
+    let hoverCaptions = story.scenes
+        .flatMap(\.steps)
+        .filter { $0.action == .hover }
+        .compactMap(\.caption)
+
+    #expect(hoverCaptions.contains("2014: 884 contratos"))
+    #expect(hoverCaptions.contains("Adjudicación directa: 421"))
+    #expect(hoverCaptions.contains("Licitación pública: 2,845"))
+    // No duplicate hover captions and no repetitive "Métricas: ..."
+    #expect(Set(hoverCaptions).count == hoverCaptions.count)
+    #expect(!hoverCaptions.contains(where: { $0.hasPrefix("Métricas:") }))
 }

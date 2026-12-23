@@ -81,6 +81,8 @@ final class MCPServer: @unchecked Sendable {
                 text = try handleOutputConfig(args: args)
             case "inspect_web_target":
                 text = try await handleInspectWeb(args: args)
+            case "explore_web_app":
+                text = try await handleExploreWebApp(args: args)
             case "generate_demo_storyboard":
                 text = try await handleGenerateStoryboard(args: args)
             case "generate_demo_video":
@@ -155,13 +157,38 @@ final class MCPServer: @unchecked Sendable {
             throw NSError(domain: "Action123MCP", code: 6, userInfo: [NSLocalizedDescriptionKey: "'url' is required."])
         }
         let login = parseLogin(args["login"])
+        let hideSelectors = parseStringArray(args["hide_selectors"])
         let report = try await MainActor.run { () -> Task<WebInspectionReport, Error> in
             let engine = WebDemoEngine()
             return Task { @MainActor in
-                try await engine.inspect(urlString: url, login: login)
+                defer { engine.close() }
+                return try await engine.inspect(urlString: url, login: login, hideSelectors: hideSelectors)
             }
         }.value
         return encodeJSON(report)
+    }
+
+    private func handleExploreWebApp(args: [String: Any]) async throws -> String {
+        guard let url = args["url"] as? String else {
+            throw NSError(domain: "Action123MCP", code: 17, userInfo: [NSLocalizedDescriptionKey: "'url' is required."])
+        }
+        let login = parseLogin(args["login"])
+        let hideSelectors = parseStringArray(args["hide_selectors"])
+        let maxPages = (args["max_pages"] as? Int) ?? 8
+
+        let exploration = try await MainActor.run { () -> Task<WebExplorationReport, Error> in
+            let engine = WebDemoEngine()
+            return Task { @MainActor in
+                defer { engine.close() }
+                return try await engine.exploreWebApp(
+                    urlString: url,
+                    login: login,
+                    hideSelectors: hideSelectors,
+                    maxPages: maxPages
+                )
+            }
+        }.value
+        return encodeJSON(exploration)
     }
 
     private func handleGenerateStoryboard(args: [String: Any]) async throws -> String {
@@ -169,20 +196,39 @@ final class MCPServer: @unchecked Sendable {
             throw NSError(domain: "Action123MCP", code: 7, userInfo: [NSLocalizedDescriptionKey: "'url' is required."])
         }
         let description = args["product_description"] as? String
-        let style = (args["demo_style"] as? String) ?? "auto"
-        let duration = (args["duration_seconds"] as? Double) ?? 16.0
+        let style = (args["demo_style"] as? String) ?? "product_story"
+        let duration = (args["duration_seconds"] as? Double) ?? (style == "product_story" ? 36.0 : 16.0)
         let login = parseLogin(args["login"])
+        let hideSelectors = parseStringArray(args["hide_selectors"])
+        let maxPages = (args["max_pages"] as? Int) ?? 4
 
         let storyboard = try await MainActor.run { () -> Task<DemoStoryboard, Error> in
             let engine = WebDemoEngine()
             return Task { @MainActor in
-                let report = try await engine.inspect(urlString: url, login: login)
-                return engine.generateStoryboard(
-                    from: report,
-                    productDescription: description,
-                    demoStyle: style,
-                    targetDuration: duration
-                )
+                defer { engine.close() }
+                if style == "product_story" {
+                    let exploration = try await engine.exploreWebApp(
+                        urlString: url,
+                        login: login,
+                        hideSelectors: hideSelectors,
+                        maxPages: maxPages
+                    )
+                    return ProductStoryDirector.buildStory(
+                        from: exploration,
+                        productDescription: description,
+                        targetDuration: duration
+                    )
+                } else {
+                    let report = try await engine.inspect(urlString: url, login: login, hideSelectors: hideSelectors)
+                    var sb = engine.generateStoryboard(
+                        from: report,
+                        productDescription: description,
+                        demoStyle: style,
+                        targetDuration: duration
+                    )
+                    sb.validationWarnings = StoryboardValidator.validate(sb)
+                    return sb
+                }
             }
         }.value
         return encodeJSON(storyboard)
@@ -203,38 +249,70 @@ final class MCPServer: @unchecked Sendable {
         let destinationURL = dest.fileURL
         let login = parseLogin(args["login"])
         let description = args["product_description"] as? String
-        let demoStyle = (args["demo_style"] as? String) ?? "auto"
-        let duration = (args["duration_seconds"] as? Double) ?? 16.0
+        let demoStyle = (args["demo_style"] as? String) ?? "product_story"
+        let duration = (args["duration_seconds"] as? Double) ?? (demoStyle == "product_story" ? 36.0 : 16.0)
         let style = parseCanvasStyle(args["style"] as? [String: Any], resolution: args["resolution"] as? String)
+        let motion = try parseMotion(args["motion"])
+        let hideSelectors = parseStringArray(args["hide_selectors"])
+        let captionsEnabled = (args["captions"] as? Bool) ?? true
+        let introCard = parseTitleCard(args["intro_card"])
+        let outroCard = parseTitleCard(args["outro_card"])
 
         let customStoryboard: DemoStoryboard?
-        if let sbDict = args["storyboard"] as? [String: Any],
-           let sbData = try? JSONSerialization.data(withJSONObject: sbDict) {
-            customStoryboard = try? JSONDecoder().decode(DemoStoryboard.self, from: sbData)
+        if let rawStoryboard = args["storyboard"] {
+            guard JSONSerialization.isValidJSONObject(rawStoryboard) else {
+                throw NSError(domain: "Action123MCP", code: 14, userInfo: [NSLocalizedDescriptionKey: "Invalid 'storyboard': expected a JSON object."])
+            }
+            let sbData = try JSONSerialization.data(withJSONObject: rawStoryboard)
+            do {
+                customStoryboard = try JSONDecoder().decode(DemoStoryboard.self, from: sbData)
+            } catch {
+                throw NSError(domain: "Action123MCP", code: 15, userInfo: [NSLocalizedDescriptionKey: "Invalid 'storyboard' JSON: \(error.localizedDescription)"])
+            }
         } else {
             customStoryboard = nil
         }
 
-        let result = try await MainActor.run { () -> Task<(outputURL: URL, duration: Double, zoomCount: Int), Error> in
+        let result = try await MainActor.run { () -> Task<(outputURL: URL, duration: Double, zoomCount: Int, warnings: [String], capturedSnapshots: Int), Error> in
             let engine = WebDemoEngine()
             return Task { @MainActor in
+                defer { engine.close() }
                 let storyboard: DemoStoryboard
                 if let customStoryboard {
                     storyboard = customStoryboard
+                } else if demoStyle == "product_story" {
+                    let exploration = try await engine.exploreWebApp(
+                        urlString: url,
+                        login: login,
+                        hideSelectors: hideSelectors,
+                        maxPages: 4
+                    )
+                    storyboard = ProductStoryDirector.buildStory(
+                        from: exploration,
+                        productDescription: description,
+                        targetDuration: duration,
+                        zoomScale: motion.zoomScale
+                    )
                 } else {
-                    let report = try await engine.inspect(urlString: url, login: login)
+                    let report = try await engine.inspect(urlString: url, login: login, hideSelectors: hideSelectors)
                     storyboard = engine.generateStoryboard(
                         from: report,
                         productDescription: description,
                         demoStyle: demoStyle,
-                        targetDuration: duration
+                        targetDuration: duration,
+                        zoomScale: motion.zoomScale
                     )
                 }
                 return try await engine.recordDemo(
                     storyboard: storyboard,
                     login: login,
                     destinationURL: destinationURL,
-                    style: style
+                    style: style,
+                    motion: motion,
+                    hideSelectors: hideSelectors,
+                    captionsEnabled: captionsEnabled,
+                    introCard: introCard,
+                    outroCard: outroCard
                 )
             }
         }.value
@@ -245,6 +323,8 @@ final class MCPServer: @unchecked Sendable {
             "output_path": result.outputURL.path,
             "duration_seconds": result.duration,
             "auto_zoom_segments": result.zoomCount,
+            "captured_snapshots": result.capturedSnapshots,
+            "warnings": result.warnings,
             "resolution": "\(Int(style.outputSize.width))x\(Int(style.outputSize.height))",
             "fps": 60
         ])
@@ -266,16 +346,19 @@ final class MCPServer: @unchecked Sendable {
         let login = parseLogin(args["login"])
         let scrollY = (args["scroll_y"] as? Double) ?? 0
         let style = parseCanvasStyle(args["style"] as? [String: Any], resolution: args["resolution"] as? String)
+        let hideSelectors = parseStringArray(args["hide_selectors"])
 
         let result = try await MainActor.run { () -> Task<(outputURL: URL, size: CGSize), Error> in
             let engine = WebDemoEngine()
             return Task { @MainActor in
-                try await engine.captureCoverImage(
+                defer { engine.close() }
+                return try await engine.captureCoverImage(
                     urlString: url,
                     login: login,
                     scrollY: scrollY,
                     destinationURL: destinationURL,
-                    style: style
+                    style: style,
+                    hideSelectors: hideSelectors
                 )
             }
         }.value
@@ -345,6 +428,25 @@ final class MCPServer: @unchecked Sendable {
         guard let dict = raw as? [String: Any],
               let data = try? JSONSerialization.data(withJSONObject: dict) else { return nil }
         return try? JSONDecoder().decode(LoginPlan.self, from: data)
+    }
+
+    private func parseStringArray(_ raw: Any?) -> [String] {
+        (raw as? [String]) ?? []
+    }
+
+    private func parseTitleCard(_ raw: Any?) -> TitleCardSpec? {
+        guard let dict = raw as? [String: Any],
+              let data = try? JSONSerialization.data(withJSONObject: dict) else { return nil }
+        return try? JSONDecoder().decode(TitleCardSpec.self, from: data)
+    }
+
+    private func parseMotion(_ raw: Any?) throws -> MotionConfig {
+        guard let raw else { return MotionConfig() }
+        guard JSONSerialization.isValidJSONObject(raw),
+              let data = try? JSONSerialization.data(withJSONObject: raw) else {
+            throw NSError(domain: "Action123MCP", code: 16, userInfo: [NSLocalizedDescriptionKey: "Invalid 'motion' object."])
+        }
+        return try JSONDecoder().decode(MotionConfig.self, from: data)
     }
 
     private func parseCanvasStyle(_ dict: [String: Any]?, resolution: String?) -> CanvasStyle {
@@ -447,6 +549,7 @@ final class MCPServer: @unchecked Sendable {
                     "type": "object",
                     "properties": [
                         "url": ["type": "string"],
+                        "hide_selectors": ["type": "array", "items": ["type": "string"], "description": "CSS selectors to hide (display: none !important) during inspection"],
                         "login": [
                             "type": "object",
                             "properties": [
@@ -463,15 +566,31 @@ final class MCPServer: @unchecked Sendable {
                 ]
             ],
             [
+                "name": "explore_web_app",
+                "description": "Step 1 of workflow: Crawl up to 8 same-domain pages and safely probe menus, tabs, accordions, modals, carousels, filters, search, forms (without submitting), and tooltips. Returns ranked interactive moments with result_selector and interest_score.",
+                "inputSchema": [
+                    "type": "object",
+                    "properties": [
+                        "url": ["type": "string"],
+                        "max_pages": ["type": "integer", "description": "Maximum same-domain pages to explore (1-8, default 8)"],
+                        "hide_selectors": ["type": "array", "items": ["type": "string"]],
+                        "login": ["type": "object"]
+                    ],
+                    "required": ["url"]
+                ]
+            ],
+            [
                 "name": "generate_demo_storyboard",
-                "description": "Research a website or dashboard and automatically generate a timed demo storyboard with scenes, scroll/hover/click steps, and auto-zoom points.",
+                "description": "Step 2-3 of workflow: Build a validated product_story (default, 30-45s, 8-12 interactive steps) or landing_tour/dashboard_walkthrough storyboard to review before rendering.",
                 "inputSchema": [
                     "type": "object",
                     "properties": [
                         "url": ["type": "string"],
                         "product_description": ["type": "string"],
-                        "demo_style": ["type": "string", "enum": ["auto", "landing_tour", "dashboard_walkthrough"]],
+                        "demo_style": ["type": "string", "enum": ["product_story", "auto", "landing_tour", "dashboard_walkthrough"]],
                         "duration_seconds": ["type": "number"],
+                        "max_pages": ["type": "integer"],
+                        "hide_selectors": ["type": "array", "items": ["type": "string"], "description": "CSS selectors to hide during inspection"],
                         "login": ["type": "object"]
                     ],
                     "required": ["url"]
@@ -479,7 +598,7 @@ final class MCPServer: @unchecked Sendable {
             ],
             [
                 "name": "generate_demo_video",
-                "description": "Generate a polished 4K 60fps Action123 product demo MP4 from a URL (landing page or authenticated dashboard) using a storyboard or auto-generated script, with Keychain secret login or persisted session.",
+                "description": "Step 4-5 of workflow: Render a quick 1080p preview or final 4K 60fps Action123 MP4 showing the product IN USE (virtual clock 60fps animations, real :hover, progressive typing, focusSelector framing, captions, intro/outro cards, motion blur, and page transitions). Final deliverable should always be 4K at 60fps.",
                 "inputSchema": [
                     "type": "object",
                     "properties": [
@@ -488,11 +607,45 @@ final class MCPServer: @unchecked Sendable {
                         "output_dir": ["type": "string", "description": "Optional base output directory override"],
                         "output_path": ["type": "string"],
                         "product_description": ["type": "string"],
-                        "demo_style": ["type": "string", "enum": ["auto", "landing_tour", "dashboard_walkthrough"]],
+                        "demo_style": ["type": "string", "enum": ["product_story", "auto", "landing_tour", "dashboard_walkthrough"]],
                         "duration_seconds": ["type": "number"],
                         "resolution": ["type": "string", "enum": ["4k", "1080p"]],
+                        "captions": ["type": "boolean", "description": "Draw max-6-word benefit captions (default true)"],
+                        "intro_card": [
+                            "type": "object",
+                            "properties": [
+                                "title": ["type": "string"],
+                                "subtitle": ["type": "string"],
+                                "cta": ["type": "string"],
+                                "logo_path": ["type": "string"],
+                                "duration": ["type": "number"]
+                            ]
+                        ],
+                        "outro_card": [
+                            "type": "object",
+                            "properties": [
+                                "title": ["type": "string"],
+                                "subtitle": ["type": "string"],
+                                "cta": ["type": "string"],
+                                "logo_path": ["type": "string"],
+                                "duration": ["type": "number"]
+                            ]
+                        ],
                         "storyboard": ["type": "object"],
+                        "hide_selectors": ["type": "array", "items": ["type": "string"], "description": "CSS selectors to hide (modals, cookie banners, popups) on every loaded page"],
                         "login": ["type": "object"],
+                        "motion": [
+                            "type": "object",
+                            "description": "Synchronized cursor, pause, zoom, and hold timing parameters.",
+                            "properties": [
+                                "cursor_move_duration": ["type": "number", "description": "Seconds for cursor to glide to target (default 0.8)"],
+                                "zoom_delay": ["type": "number", "description": "Pause seconds after cursor arrives before zoom-in (default 0.15)"],
+                                "zoom_in_duration": ["type": "number", "description": "Zoom-in transition duration in seconds (default 0.7)"],
+                                "zoom_out_duration": ["type": "number", "description": "Zoom-out transition duration in seconds (default 0.6)"],
+                                "min_hold": ["type": "number", "description": "Minimum hold duration at full zoom in seconds (default 0.8)"],
+                                "zoom_scale": ["type": "number", "description": "Zoom scale applied to auto-storyboard steps requesting zoom (default 1.5)"]
+                            ]
+                        ],
                         "style": [
                             "type": "object",
                             "properties": [
@@ -516,6 +669,7 @@ final class MCPServer: @unchecked Sendable {
                         "output_path": ["type": "string"],
                         "scroll_y": ["type": "number", "description": "Vertical scroll offset in pixels (default 0 for Home/Hero)"],
                         "resolution": ["type": "string", "enum": ["4k", "1080p"]],
+                        "hide_selectors": ["type": "array", "items": ["type": "string"], "description": "CSS selectors to hide before capturing the cover"],
                         "login": ["type": "object"],
                         "style": [
                             "type": "object",
@@ -594,12 +748,15 @@ final class MCPServer: @unchecked Sendable {
         case "create-product-demo":
             let url = args["url"] ?? "https://example.com"
             let desc = args["product_description"].map { " Product context: \($0)." } ?? ""
-            let style = args["demo_style"] ?? "auto"
+            let style = args["demo_style"] ?? "product_story"
             userText = """
-            Use Action123MCP to create a 4K 60fps product demo video for \(url).\(desc)
-            1. First call `inspect_web_target` on \(url) to understand the layout, headings, navigation, and CTAs.
-            2. Call `generate_demo_storyboard` with `demo_style: "\(style)"` and review the scenes.
-            3. Call `generate_demo_video` with `resolution: "4k"` and `style: { "background": "Midnight Aurora", "aspect_ratio": "16:9" }`, then report the output MP4 path.
+            Use Action123MCP to create a polished 4K 60fps product-in-use demo for \(url).\(desc)
+            Follow this 5-step workflow:
+            1. **Explore:** Call `explore_web_app` on \(url) to discover real interactive moments (menus, tabs, modals, accordions, forms, tooltips) and any distracting overlays to pass in `hide_selectors`.
+            2. **Choose Story:** Call `generate_demo_storyboard` with `demo_style: "\(style)"` focusing on the highest-scoring interactions (action -> visible result via `focusSelector` -> read pause).
+            3. **Show Storyboard:** Present the scenes, captions (<= 6 words), and any `validationWarnings` to the user.
+            4. **Quick Preview:** Render a fast `resolution: "1080p"` preview with `generate_demo_video` to confirm pacing and framing.
+            5. **Final 4K Render:** Export the final deliverable with `resolution: "4k"` at 60 fps (`style: { "background": "Midnight Aurora", "aspect_ratio": "16:9" }`), and share the output MP4 path.
             """
         case "create-dashboard-demo-with-login":
             let url = args["url"] ?? "https://app.example.com/dashboard"
@@ -608,16 +765,17 @@ final class MCPServer: @unchecked Sendable {
             let passKey = args["password_secret"] ?? "DEMO_PASSWORD"
             let loginClause = loginUrl.map { "loginUrl: \"\($0)\", " } ?? ""
             userText = """
-            Use Action123MCP to record an authenticated 4K 60fps dashboard demo for \(url).
+            Use Action123MCP to record an authenticated 4K 60fps product-in-use dashboard demo for \(url).
             1. Verify `\(userKey)` and `\(passKey)` exist via `manage_demo_secrets` (`action: "list"`). Never ask for or print secret values.
-            2. Call `inspect_web_target` with `login: { \(loginClause)usernameSecret: "\(userKey)", passwordSecret: "\(passKey)" }`.
-            3. Call `generate_demo_video` with `demo_style: "dashboard_walkthrough"`, `resolution: "4k"`, and the same `login` config, then share the exported MP4 path.
+            2. **Explore:** Call `explore_web_app` with `login: { \(loginClause)usernameSecret: "\(userKey)", passwordSecret: "\(passKey)" }`. Never submit forms or click destructive actions.
+            3. **Story & Review:** Generate and display a `product_story` storyboard (`generate_demo_storyboard`).
+            4. **Quick Preview & Final 4K Render:** Render a quick `1080p` preview if needed, then deliver the final `resolution: "4k"` 60 fps MP4 via `generate_demo_video`.
             """
         case "inspect-and-storyboard":
             let url = args["url"] ?? "https://example.com"
-            let dur = args["duration_seconds"] ?? "16"
+            let dur = args["duration_seconds"] ?? "36"
             userText = """
-            Research \(url) using `inspect_web_target` and generate a \(dur)-second demo script using `generate_demo_storyboard`. Summarize the scenes, captions, and auto-zoom focus points before rendering.
+            Explore \(url) using `explore_web_app` and generate a \(dur)-second `product_story` storyboard using `generate_demo_storyboard`. Show the scenes, focusSelectors, captions, and validation warnings before rendering a 1080p preview and final 4K 60fps MP4.
             """
         default:
             throw NSError(domain: "Action123MCP", code: 11, userInfo: [NSLocalizedDescriptionKey: "Unknown prompt: \(name)"])

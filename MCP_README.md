@@ -10,9 +10,10 @@
 | :--- | :--- |
 | `manage_demo_secrets` | Store, list (keys only, never values), or delete login credentials in **macOS Keychain** (`com.action123.mcp.secrets`). |
 | `configure_output_directory` | Get or set the base output directory (`ACTION123_OUTPUT_DIR` / `~/.config/action123-mcp/config.json`). Every demo or cover automatically creates a `<base_dir>/<project-slug>/` subfolder. |
-| `inspect_web_target` | Inspect a landing page or dashboard in WebKit (`WKWebView`), reusing persisted logged-in cookies or logging in with Keychain secrets. Detects `landing_page` vs `dashboard` vs `auth_wall`, headings, nav links, widgets, and CTAs. |
-| `generate_demo_storyboard` | Automatically research a URL and generate a timed JSON storyboard (`landing_tour` or `dashboard_walkthrough`) with scroll/hover/click steps and zoom focus points. |
-| `generate_demo_video` | One-shot 60fps WebKit choreography + **Action123 4K 60fps MP4** export (gradient background, rounded corners, auto-zoom, smoothed vector cursor, click ripples). |
+| `inspect_web_target` | Inspect a single page in WebKit (`WKWebView`), reporting headings, navigation, widgets, CTAs, `overlays`, and `visibilityState`. |
+| `explore_web_app` | **Step 1:** Crawl up to 8 same-domain pages and safely probe menus, tabs, accordions, modals, carousels, filters, search, forms (never submits), and tooltips, returning ranked interactions with `result_selector` and `interest_score`. |
+| `generate_demo_storyboard` | **Steps 2–3:** Build a validated `product_story` (default, 30–45s, 8–12 steps) or `landing_tour`/`dashboard_walkthrough` storyboard. |
+| `generate_demo_video` | **Steps 4–5:** Render a quick `1080p` preview or final **4K 60fps MP4** with 60fps virtual clock animations, real CSS `:hover`, progressive typing, `focusSelector` framing, captions (`<= 6` words), intro/outro cards, motion blur, and page transitions. |
 | `generate_demo_cover` | Capture the Home/Hero (or any scrolled section) and render a **4K PNG video cover/thumbnail** framed over an Action123 gradient/wallpaper with rounded corners and shadow. |
 | `record_screen_demo` | Record a native macOS display for `duration_seconds` with cursor tracking + auto-zoom and export to 4K 60fps MP4. |
 
@@ -60,6 +61,22 @@ Release binary:
 ```
 
 > **Per-Project Folders:** By default (unless `output_path` is passed explicitly), `Action123MCP` automatically creates `<ACTION123_OUTPUT_DIR>/<project_name-or-host>/` and saves `demo-<timestamp>.mp4` and `cover-<timestamp>.png` inside that project's folder. You can also change the base folder anytime with `configure_output_directory`.
+
+---
+
+## Synchronized Motion & Zoom (`motion` parameter)
+
+`generate_demo_video` executes selector steps (`hover`, `click`, `type_text`, `type_secret`) in 6 synchronized phases: **Move** (`cursor_move_duration: 0.8s`, zoom `1.0`) → **Pause** (`zoom_delay: 0.15s`) → **Zoom In** (`zoom_in_duration: 0.7s`) → **Action** (executes after zoom-in completes) → **Hold** (`min_hold: 0.8s`) → **Zoom Out** (`zoom_out_duration: 0.6s`, back to `1.0` before next move).
+
+You can override defaults globally via `motion` or per-step in `storyboard` (`cursorMoveDuration`, `zoomDelay`, `zoomInDuration`, `zoomOutDuration`, `hold`, `zoomScale`). Missing selectors emit `warnings` without zooming, and consecutive steps on the same selector keep zoom open without pulsing.
+
+---
+
+## Hiding Popups, Cookie Banners & Modals (`hide_selectors`)
+
+- `inspect_web_target` reports visible popups/modals/banners in `overlays` along with their CSS `selector`.
+- Pass `hide_selectors: [".cookie-banner", "#promoModal"]` to `inspect_web_target`, `generate_demo_storyboard`, `generate_demo_video`, or `generate_demo_cover` to inject `display: none !important` on every loaded page (automatically hiding `.modal-backdrop` and restoring `body.modal-open` scrolling for Bootstrap modals).
+- Scrolling uses double `requestAnimationFrame` synchronization, real `window.scrollY` tracking, smooth ~0.5s pre-scroll for off-center elements (skipping `fixed`/`sticky`), and full visible `<img>` + `background-image` loading after navigation.
 
 ---
 
