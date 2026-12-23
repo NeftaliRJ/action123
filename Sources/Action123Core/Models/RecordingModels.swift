@@ -200,6 +200,7 @@ public struct TitleCardData: Codable, Sendable {
     public let cta: String?
     public let logoPath: String?
     public let fadeOut: Bool?
+    public let background: CanvasStyle.BackgroundPreset?
 
     public init(
         startTime: TimeInterval,
@@ -208,7 +209,8 @@ public struct TitleCardData: Codable, Sendable {
         subtitle: String? = nil,
         cta: String? = nil,
         logoPath: String? = nil,
-        fadeOut: Bool? = true
+        fadeOut: Bool? = true,
+        background: CanvasStyle.BackgroundPreset? = nil
     ) {
         self.startTime = startTime
         self.endTime = endTime
@@ -217,6 +219,7 @@ public struct TitleCardData: Codable, Sendable {
         self.cta = cta
         self.logoPath = logoPath
         self.fadeOut = fadeOut
+        self.background = background
     }
 }
 

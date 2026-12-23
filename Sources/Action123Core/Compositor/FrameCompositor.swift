@@ -266,7 +266,7 @@ public final class FrameCompositor {
             }
         }
 
-        // Optional intro / outro title cards (outro stays opaque at the end without fading back to the page)
+        // Optional intro / outro title cards: draw over full-screen wallpaper and dissolve wallpaper + text together over page
         if let cards = session.titleCards,
            let activeCard = cards.first(where: { time >= $0.startTime && time <= $0.endTime }) {
             let fade = 0.35
@@ -274,13 +274,24 @@ public final class FrameCompositor {
             let shouldFadeOut = (activeCard.fadeOut ?? true) && (activeCard.endTime < session.duration - 0.05)
             let outP = shouldFadeOut ? min(max((activeCard.endTime - time) / fade, 0), 1) : 1.0
             let env = MotionEngine.easeInOut(min(inP, outP))
-            if let cardImg = CaptionOverlay.renderTitleCard(
-                card: activeCard,
-                alpha: env,
-                outputSize: outputSize,
-                designScale: designScale
-            ) {
-                result = cardImg.composited(over: result)
+            if env > 0.001,
+               let cardOverlay = CaptionOverlay.renderTitleCard(
+                    card: activeCard,
+                    alpha: 1.0,
+                    outputSize: outputSize,
+                    designScale: designScale
+               ) {
+                let cardPreset = activeCard.background ?? session.style.background
+                let cardWallpaper = (cardPreset == session.style.background)
+                    ? background
+                    : backgroundImage(cardPreset, size: outputSize)
+                var fullCard = cardOverlay.composited(over: cardWallpaper).cropped(to: outputRect)
+                if env < 0.999 {
+                    fullCard = fullCard.applyingFilter("CIColorMatrix", parameters: [
+                        "inputAVector": CIVector(x: 0, y: 0, z: 0, w: env)
+                    ])
+                }
+                result = fullCard.composited(over: result)
             }
         }
 
@@ -331,14 +342,15 @@ public final class FrameCompositor {
         return CIImage(cgImage: cgImage)
     }
 
-    private var cachedWallpaper: (preset: CanvasStyle.BackgroundPreset, size: CGSize, image: CIImage)?
+    private var cachedWallpapers: [String: CIImage] = [:]
 
     private func backgroundImage(_ preset: CanvasStyle.BackgroundPreset, size: CGSize) -> CIImage {
-        if let cachedWallpaper, cachedWallpaper.preset == preset, cachedWallpaper.size == size {
-            return cachedWallpaper.image
+        let key = "\(preset.rawValue)|\(Int(size.width))x\(Int(size.height))"
+        if let cached = cachedWallpapers[key] {
+            return cached
         }
         let image = ReliefWallpaper.render(preset, size: size)
-        cachedWallpaper = (preset, size, image)
+        cachedWallpapers[key] = image
         return image
     }
 }

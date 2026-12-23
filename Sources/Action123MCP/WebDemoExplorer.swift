@@ -128,7 +128,8 @@ extension WebDemoEngine {
                         isFormOnlyPage: isFormOnly,
                         contentCardSelectors: pageMeta.contentCardSelectors.isEmpty ? nil : pageMeta.contentCardSelectors,
                         scrollHeight: report.scrollHeight,
-                        heroHeading: report.heroHeading
+                        heroHeading: report.heroHeading,
+                        metaDescription: report.metaDescription
                     ))
                 } catch {
                     discardedPages.append("\(currentURL) (\(error.localizedDescription))")

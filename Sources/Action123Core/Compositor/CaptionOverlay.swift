@@ -116,7 +116,10 @@ public enum CaptionOverlay {
         return ci.transformed(by: CGAffineTransform(translationX: x, y: y))
     }
 
-    /// Renders an intro or outro card with title, optional subtitle, optional logo, and optional CTA pill.
+    /// Renders an intro/outro overlay designed to sit over the full-screen wallpaper:
+    /// dark-blue 26% veil + centered 42%->0% radial vignette, vertically centered optional logo,
+    /// 132pt bold title (kern -4, white), 38pt regular phrase (white 95%, gap 22),
+    /// and 24pt medium domain/CTA (white 78%, gap 46) — no fixed dark gradient and no green pill.
     public static func renderTitleCard(
         card: TitleCardData,
         alpha: Double,
@@ -137,89 +140,151 @@ public enum CaptionOverlay {
                 bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
               ) else { return nil }
 
-        // Fully opaque dark studio gradient background so underlying webpage never bleeds through
+        let colorSpace = CGColorSpaceCreateDeviceRGB()
         ctx.saveGState()
         ctx.setAlpha(CGFloat(alpha))
-        let colorSpace = CGColorSpaceCreateDeviceRGB()
-        let bgColors = [
-            CGColor(red: 0.05, green: 0.06, blue: 0.12, alpha: 1.0),
-            CGColor(red: 0.10, green: 0.08, blue: 0.20, alpha: 1.0)
+
+        // 1. Dark-blue veil at 26% opacity over transparent canvas (composited over full-screen wallpaper in FrameCompositor)
+        ctx.setFillColor(CGColor(red: 0.04, green: 0.08, blue: 0.18, alpha: 0.26))
+        ctx.fill(CGRect(origin: .zero, size: outputSize))
+
+        // 2. Centered radial gradient (42% -> 0%) for crisp text legibility over any wallpaper
+        let center = CGPoint(x: outputSize.width * 0.5, y: outputSize.height * 0.5)
+        let maxRadius = hypot(outputSize.width, outputSize.height) * 0.45
+        let radialColors = [
+            CGColor(red: 0.03, green: 0.06, blue: 0.14, alpha: 0.42),
+            CGColor(red: 0.03, green: 0.06, blue: 0.14, alpha: 0.0)
         ] as CFArray
-        if let grad = CGGradient(colorsSpace: colorSpace, colors: bgColors, locations: [0.0, 1.0]) {
-            ctx.drawLinearGradient(
-                grad,
-                start: CGPoint(x: 0, y: 0),
-                end: CGPoint(x: outputSize.width, y: outputSize.height),
-                options: []
+        if let radial = CGGradient(colorsSpace: colorSpace, colors: radialColors, locations: [0.0, 1.0]) {
+            ctx.drawRadialGradient(
+                radial,
+                startCenter: center,
+                startRadius: 0,
+                endCenter: center,
+                endRadius: maxRadius,
+                options: [.drawsAfterEndLocation]
             )
-        } else {
-            ctx.setFillColor(CGColor(red: 0.05, green: 0.06, blue: 0.12, alpha: 1.0))
-            ctx.fill(CGRect(origin: .zero, size: outputSize))
         }
-        ctx.restoreGState()
-        ctx.setAlpha(CGFloat(alpha))
 
         let nsCtx = NSGraphicsContext(cgContext: ctx, flipped: false)
         NSGraphicsContext.saveGraphicsState()
         NSGraphicsContext.current = nsCtx
 
-        let centerX = outputSize.width * 0.5
-        var cursorY = outputSize.height * 0.56
+        let paragraph = NSMutableParagraphStyle()
+        paragraph.alignment = .center
+        paragraph.lineBreakMode = .byWordWrapping
 
-        // Optional logo
+        // Optional logo above title
+        let logoCG: CGImage?
         if let logoPath = card.logoPath,
-           let nsImg = NSImage(contentsOfFile: (logoPath as NSString).expandingTildeInPath),
-           let logoCG = nsImg.cgImage(forProposedRect: nil, context: nil, hints: nil) {
-            let logoSize = 96.0 * designScale
-            let logoRect = CGRect(x: centerX - logoSize * 0.5, y: cursorY + 42 * designScale, width: logoSize, height: logoSize)
-            ctx.draw(logoCG, in: logoRect)
+           let nsImg = NSImage(contentsOfFile: (logoPath as NSString).expandingTildeInPath) {
+            logoCG = nsImg.cgImage(forProposedRect: nil, context: nil, hints: nil)
+        } else {
+            logoCG = nil
         }
+        let logoSize = 96.0 * designScale
+        let logoGap = 28.0 * designScale
 
-        // Title
-        let titleFont = NSFont.systemFont(ofSize: 64.0 * designScale, weight: .bold)
-        let titleStyle = NSMutableParagraphStyle()
-        titleStyle.alignment = .center
+        // Title: 132pt bold, kern -4, white
+        let titleFont = NSFont.systemFont(ofSize: 132.0 * designScale, weight: .bold)
         let titleAttr = NSAttributedString(string: card.title, attributes: [
             .font: titleFont,
+            .kern: -4.0 * designScale,
             .foregroundColor: NSColor.white,
-            .paragraphStyle: titleStyle
+            .paragraphStyle: paragraph
         ])
-        let titleBox = titleAttr.boundingRect(with: CGSize(width: outputSize.width * 0.8, height: 220 * designScale), options: [.usesLineFragmentOrigin])
-        titleAttr.draw(in: CGRect(x: outputSize.width * 0.1, y: cursorY - titleBox.height * 0.5, width: outputSize.width * 0.8, height: titleBox.height + 10))
-        cursorY -= titleBox.height * 0.5 + 24 * designScale
+        let titleMaxWidth = outputSize.width * 0.84
+        let titleRect = titleAttr.boundingRect(
+            with: CGSize(width: titleMaxWidth, height: outputSize.height * 0.45),
+            options: [.usesLineFragmentOrigin, .usesFontLeading]
+        )
+        let titleH = ceil(titleRect.height)
 
-        // Subtitle
-        if let sub = card.subtitle, !sub.isEmpty {
-            let subFont = NSFont.systemFont(ofSize: 28.0 * designScale, weight: .medium)
-            let subAttr = NSAttributedString(string: sub, attributes: [
-                .font: subFont,
-                .foregroundColor: NSColor.white.withAlphaComponent(0.78),
-                .paragraphStyle: titleStyle
+        // Phrase (subtitle): 38pt regular, white 95%, gap 22
+        let phraseGap = 22.0 * designScale
+        let subAttr: NSAttributedString?
+        let subH: CGFloat
+        let subMaxWidth = outputSize.width * 0.74
+        if let sub = card.subtitle?.trimmingCharacters(in: .whitespacesAndNewlines), !sub.isEmpty {
+            let subParagraph = NSMutableParagraphStyle()
+            subParagraph.alignment = .center
+            subParagraph.lineBreakMode = .byWordWrapping
+            subParagraph.lineSpacing = 6.0 * designScale
+            let attr = NSAttributedString(string: sub, attributes: [
+                .font: NSFont.systemFont(ofSize: 38.0 * designScale, weight: .regular),
+                .foregroundColor: NSColor.white.withAlphaComponent(0.95),
+                .paragraphStyle: subParagraph
             ])
-            let subBox = subAttr.boundingRect(with: CGSize(width: outputSize.width * 0.72, height: 140 * designScale), options: [.usesLineFragmentOrigin])
-            subAttr.draw(in: CGRect(x: outputSize.width * 0.14, y: cursorY - subBox.height, width: outputSize.width * 0.72, height: subBox.height + 8))
-            cursorY -= subBox.height + 34 * designScale
+            let box = attr.boundingRect(
+                with: CGSize(width: subMaxWidth, height: outputSize.height * 0.30),
+                options: [.usesLineFragmentOrigin, .usesFontLeading]
+            )
+            subAttr = attr
+            subH = ceil(box.height)
+        } else {
+            subAttr = nil
+            subH = 0
         }
 
-        // CTA Pill
-        if let cta = card.cta, !cta.isEmpty {
-            let ctaFont = NSFont.systemFont(ofSize: 24.0 * designScale, weight: .semibold)
-            let ctaAttr = NSAttributedString(string: cta, attributes: [
-                .font: ctaFont,
-                .foregroundColor: NSColor(red: 0.05, green: 0.07, blue: 0.10, alpha: 1)
+        // Domain / CTA: 24pt medium, white 78%, gap 46 (clean typography, no green pill)
+        let domainGap = 46.0 * designScale
+        let ctaAttr: NSAttributedString?
+        let ctaH: CGFloat
+        let ctaMaxWidth = outputSize.width * 0.72
+        if let cta = card.cta?.trimmingCharacters(in: .whitespacesAndNewlines), !cta.isEmpty {
+            let attr = NSAttributedString(string: cta, attributes: [
+                .font: NSFont.systemFont(ofSize: 24.0 * designScale, weight: .medium),
+                .foregroundColor: NSColor.white.withAlphaComponent(0.78),
+                .paragraphStyle: paragraph
             ])
-            let ctaBox = ctaAttr.boundingRect(with: CGSize(width: outputSize.width * 0.6, height: 80 * designScale), options: [.usesLineFragmentOrigin])
-            let pillW = ctaBox.width + 52 * designScale
-            let pillH = ctaBox.height + 24 * designScale
-            let pillRect = CGRect(x: centerX - pillW * 0.5, y: cursorY - pillH, width: pillW, height: pillH)
-            let path = CGPath(roundedRect: pillRect, cornerWidth: pillH * 0.5, cornerHeight: pillH * 0.5, transform: nil)
-            ctx.addPath(path)
-            ctx.setFillColor(CGColor(red: 0.43, green: 0.90, blue: 0.75, alpha: 1))
-            ctx.fillPath()
-            ctaAttr.draw(at: CGPoint(x: pillRect.minX + 26 * designScale, y: pillRect.minY + 11 * designScale))
+            let box = attr.boundingRect(
+                with: CGSize(width: ctaMaxWidth, height: 100.0 * designScale),
+                options: [.usesLineFragmentOrigin, .usesFontLeading]
+            )
+            ctaAttr = attr
+            ctaH = ceil(box.height)
+        } else {
+            ctaAttr = nil
+            ctaH = 0
+        }
+
+        // Compute total block height to center vertically with exact spacing
+        var totalHeight = titleH
+        if logoCG != nil {
+            totalHeight += logoSize + logoGap
+        }
+        if subAttr != nil {
+            totalHeight += phraseGap + subH
+        }
+        if ctaAttr != nil {
+            totalHeight += domainGap + ctaH
+        }
+
+        var cursorY = (outputSize.height + totalHeight) * 0.5
+        let centerX = outputSize.width * 0.5
+
+        if let logoCG {
+            let rect = CGRect(x: centerX - logoSize * 0.5, y: cursorY - logoSize, width: logoSize, height: logoSize)
+            ctx.draw(logoCG, in: rect)
+            cursorY -= logoSize + logoGap
+        }
+
+        titleAttr.draw(in: CGRect(x: (outputSize.width - titleMaxWidth) * 0.5, y: cursorY - titleH, width: titleMaxWidth, height: titleH + 6 * designScale))
+        cursorY -= titleH
+
+        if let subAttr {
+            cursorY -= phraseGap
+            subAttr.draw(in: CGRect(x: (outputSize.width - subMaxWidth) * 0.5, y: cursorY - subH, width: subMaxWidth, height: subH + 6 * designScale))
+            cursorY -= subH
+        }
+
+        if let ctaAttr {
+            cursorY -= domainGap
+            ctaAttr.draw(in: CGRect(x: (outputSize.width - ctaMaxWidth) * 0.5, y: cursorY - ctaH, width: ctaMaxWidth, height: ctaH + 4 * designScale))
         }
 
         NSGraphicsContext.restoreGraphicsState()
+        ctx.restoreGState()
         guard let cg = ctx.makeImage() else { return nil }
         return CIImage(cgImage: cg)
     }

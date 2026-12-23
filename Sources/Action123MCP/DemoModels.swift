@@ -57,6 +57,7 @@ public struct WebInspectionReport: Codable, Sendable {
     public let language: String?
     public let primaryCtaText: String?
     public let heroHeading: String?
+    public let metaDescription: String?
 }
 
 public struct ExploredInteraction: Codable, Sendable {
@@ -142,6 +143,7 @@ public struct ExploredPage: Codable, Sendable {
     public let contentCardSelectors: [String]?
     public let scrollHeight: Double?
     public let heroHeading: String?
+    public let metaDescription: String?
 
     public init(
         url: String,
@@ -159,7 +161,8 @@ public struct ExploredPage: Codable, Sendable {
         isFormOnlyPage: Bool? = nil,
         contentCardSelectors: [String]? = nil,
         scrollHeight: Double? = nil,
-        heroHeading: String? = nil
+        heroHeading: String? = nil,
+        metaDescription: String? = nil
     ) {
         self.url = url
         self.title = title
@@ -177,6 +180,7 @@ public struct ExploredPage: Codable, Sendable {
         self.contentCardSelectors = contentCardSelectors
         self.scrollHeight = scrollHeight
         self.heroHeading = heroHeading
+        self.metaDescription = metaDescription
     }
 }
 
@@ -255,6 +259,7 @@ public struct TitleCardSpec: Codable, Sendable {
     public var cta: String?
     public var logoPath: String?
     public var duration: Double?
+    public var background: String?
 
     enum CodingKeys: String, CodingKey {
         case title
@@ -262,14 +267,23 @@ public struct TitleCardSpec: Codable, Sendable {
         case cta
         case logoPath = "logo_path"
         case duration
+        case background
     }
 
-    public init(title: String, subtitle: String? = nil, cta: String? = nil, logoPath: String? = nil, duration: Double? = 2.0) {
+    public init(
+        title: String,
+        subtitle: String? = nil,
+        cta: String? = nil,
+        logoPath: String? = nil,
+        duration: Double? = 2.0,
+        background: String? = nil
+    ) {
         self.title = title
         self.subtitle = subtitle
         self.cta = cta
         self.logoPath = logoPath
         self.duration = duration
+        self.background = background
     }
 }
 
@@ -382,6 +396,7 @@ public struct DemoStoryboard: Codable, Sendable {
     public var introCard: TitleCardSpec?
     public var outroCard: TitleCardSpec?
     public var validationWarnings: [String]?
+    public var captionsEnabled: Bool?
 
     public init(
         title: String,
@@ -391,7 +406,8 @@ public struct DemoStoryboard: Codable, Sendable {
         scenes: [DemoScene],
         introCard: TitleCardSpec? = nil,
         outroCard: TitleCardSpec? = nil,
-        validationWarnings: [String]? = nil
+        validationWarnings: [String]? = nil,
+        captionsEnabled: Bool? = nil
     ) {
         self.title = title
         self.url = url
@@ -401,5 +417,6 @@ public struct DemoStoryboard: Codable, Sendable {
         self.introCard = introCard
         self.outroCard = outroCard
         self.validationWarnings = validationWarnings
+        self.captionsEnabled = captionsEnabled
     }
 }

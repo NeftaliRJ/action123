@@ -200,13 +200,24 @@ final class MCPServer: @unchecked Sendable {
         let duration = (args["duration_seconds"] as? Double) ?? (style == "product_story" ? 36.0 : 16.0)
         let login = parseLogin(args["login"])
         let hideSelectors = parseStringArray(args["hide_selectors"])
-        let maxPages = (args["max_pages"] as? Int) ?? 4
+        let maxPages = (args["max_pages"] as? Int) ?? (style == "portfolio" ? 8 : 4)
 
         let storyboard = try await MainActor.run { () -> Task<DemoStoryboard, Error> in
             let engine = WebDemoEngine()
             return Task { @MainActor in
                 defer { engine.close() }
-                if style == "product_story" {
+                if style == "portfolio" {
+                    let exploration = try await engine.exploreWebApp(
+                        urlString: url,
+                        login: login,
+                        hideSelectors: hideSelectors,
+                        maxPages: maxPages
+                    )
+                    return ProductStoryDirector.buildPortfolio(
+                        from: exploration,
+                        productDescription: description
+                    )
+                } else if style == "product_story" {
                     let exploration = try await engine.exploreWebApp(
                         urlString: url,
                         login: login,
@@ -252,9 +263,23 @@ final class MCPServer: @unchecked Sendable {
         let demoStyle = (args["demo_style"] as? String) ?? "product_story"
         let duration = (args["duration_seconds"] as? Double) ?? (demoStyle == "product_story" ? 36.0 : 16.0)
         let style = parseCanvasStyle(args["style"] as? [String: Any], resolution: args["resolution"] as? String)
-        let motion = try parseMotion(args["motion"])
+        let motion: MotionConfig
+        if args["motion"] != nil {
+            motion = try parseMotion(args["motion"])
+        } else if demoStyle == "portfolio" {
+            motion = MotionConfig(
+                cursorMoveDuration: 0.5,
+                zoomDelay: 0.10,
+                zoomInDuration: 0.45,
+                zoomOutDuration: 0.40,
+                minHold: 0.65,
+                zoomScale: 1.45
+            )
+        } else {
+            motion = MotionConfig()
+        }
         let hideSelectors = parseStringArray(args["hide_selectors"])
-        let captionsEnabled = (args["captions"] as? Bool) ?? true
+        let captionsEnabled = (args["captions"] as? Bool) ?? (demoStyle != "portfolio")
         let introCard = parseTitleCard(args["intro_card"])
         let outroCard = parseTitleCard(args["outro_card"])
 
@@ -280,6 +305,18 @@ final class MCPServer: @unchecked Sendable {
                 let storyboard: DemoStoryboard
                 if let customStoryboard {
                     storyboard = customStoryboard
+                } else if demoStyle == "portfolio" {
+                    let exploration = try await engine.exploreWebApp(
+                        urlString: url,
+                        login: login,
+                        hideSelectors: hideSelectors,
+                        maxPages: 8
+                    )
+                    storyboard = ProductStoryDirector.buildPortfolio(
+                        from: exploration,
+                        productDescription: description,
+                        zoomScale: motion.zoomScale
+                    )
                 } else if demoStyle == "product_story" {
                     let exploration = try await engine.exploreWebApp(
                         urlString: url,
@@ -587,7 +624,7 @@ final class MCPServer: @unchecked Sendable {
                     "properties": [
                         "url": ["type": "string"],
                         "product_description": ["type": "string"],
-                        "demo_style": ["type": "string", "enum": ["product_story", "auto", "landing_tour", "dashboard_walkthrough"]],
+                        "demo_style": ["type": "string", "enum": ["product_story", "portfolio", "auto", "landing_tour", "dashboard_walkthrough"]],
                         "duration_seconds": ["type": "number"],
                         "max_pages": ["type": "integer"],
                         "hide_selectors": ["type": "array", "items": ["type": "string"], "description": "CSS selectors to hide during inspection"],
@@ -607,7 +644,7 @@ final class MCPServer: @unchecked Sendable {
                         "output_dir": ["type": "string", "description": "Optional base output directory override"],
                         "output_path": ["type": "string"],
                         "product_description": ["type": "string"],
-                        "demo_style": ["type": "string", "enum": ["product_story", "auto", "landing_tour", "dashboard_walkthrough"]],
+                        "demo_style": ["type": "string", "enum": ["product_story", "portfolio", "auto", "landing_tour", "dashboard_walkthrough"]],
                         "duration_seconds": ["type": "number"],
                         "resolution": ["type": "string", "enum": ["4k", "1080p"]],
                         "captions": ["type": "boolean", "description": "Draw max-6-word benefit captions (default true)"],
@@ -618,7 +655,8 @@ final class MCPServer: @unchecked Sendable {
                                 "subtitle": ["type": "string"],
                                 "cta": ["type": "string"],
                                 "logo_path": ["type": "string"],
-                                "duration": ["type": "number"]
+                                "duration": ["type": "number"],
+                                "background": ["type": "string", "description": "Optional wallpaper preset override for this card"]
                             ]
                         ],
                         "outro_card": [
@@ -628,7 +666,8 @@ final class MCPServer: @unchecked Sendable {
                                 "subtitle": ["type": "string"],
                                 "cta": ["type": "string"],
                                 "logo_path": ["type": "string"],
-                                "duration": ["type": "number"]
+                                "duration": ["type": "number"],
+                                "background": ["type": "string", "description": "Optional wallpaper preset override for this card"]
                             ]
                         ],
                         "storyboard": ["type": "object"],

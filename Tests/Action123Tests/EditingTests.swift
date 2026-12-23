@@ -1,4 +1,5 @@
 import Foundation
+import CoreImage
 import Testing
 @testable import Action123Core
 @testable import Action123MCP
@@ -855,4 +856,147 @@ import Testing
     // No duplicate hover captions and no repetitive "Métricas: ..."
     #expect(Set(hoverCaptions).count == hoverCaptions.count)
     #expect(!hoverCaptions.contains(where: { $0.hasPrefix("Métricas:") }))
+}
+
+// Redesign #1 & #2 & #3: Title card renders over full-screen wallpaper (with optional background override),
+// uses translucent 26% dark-blue veil + radial gradient instead of opaque dark backdrop or green pill
+@Test func titleCardRendersOverWallpaperWithVeilNoGreenPillAndSupportsBackgroundOverride() throws {
+    let size = CGSize(width: 960, height: 540)
+    let card = TitleCardData(
+        startTime: 0.0,
+        endTime: 2.0,
+        title: "Secorse",
+        subtitle: "Administradora y recuperadora de cartera de créditos en México",
+        cta: "secorse.com.mx",
+        fadeOut: false
+    )
+    let overlay = try #require(CaptionOverlay.renderTitleCard(card: card, alpha: 1.0, outputSize: size, designScale: 0.5))
+
+    let ciCtx = CIContext(options: [.useSoftwareRenderer: false])
+    var cornerPixel = [UInt8](repeating: 0, count: 4)
+    ciCtx.render(
+        overlay,
+        toBitmap: &cornerPixel,
+        rowBytes: 4,
+        bounds: CGRect(x: 4, y: 4, width: 1, height: 1),
+        format: .RGBA8,
+        colorSpace: CGColorSpaceCreateDeviceRGB()
+    )
+    // Corner alpha should reflect the ~26% veil (not 100% opaque solid background)
+    let cornerAlpha = Double(cornerPixel[3]) / 255.0
+    #expect(cornerAlpha > 0.18 && cornerAlpha < 0.45)
+
+    // Render full composited frame with default wallpaper vs custom background override
+    var style = CanvasStyle()
+    style.background = .midnightAurora
+    let redSource = CIImage(color: CIColor(red: 0.9, green: 0.1, blue: 0.1, alpha: 1.0))
+        .cropped(to: CGRect(origin: .zero, size: size))
+
+    let sessionDefault = RecordingSession(
+        rawVideoURL: URL(fileURLWithPath: "/tmp/a.mov"),
+        eventsURL: URL(fileURLWithPath: "/tmp/a.json"),
+        duration: 2.0,
+        captureSize: size,
+        zoomSegments: [],
+        style: style,
+        titleCards: [card]
+    )
+    let cardOverride = TitleCardData(
+        startTime: 0.0,
+        endTime: 2.0,
+        title: "Secorse",
+        subtitle: "Administradora de cartera",
+        cta: "secorse.com.mx",
+        fadeOut: false,
+        background: .sunsetPeach
+    )
+    let sessionOverride = RecordingSession(
+        rawVideoURL: URL(fileURLWithPath: "/tmp/a.mov"),
+        eventsURL: URL(fileURLWithPath: "/tmp/a.json"),
+        duration: 2.0,
+        captureSize: size,
+        zoomSegments: [],
+        style: style,
+        titleCards: [cardOverride]
+    )
+
+    let compositor = FrameCompositor()
+    let frameDefault = compositor.frame(source: redSource, at: 1.0, session: sessionDefault, events: [], outputSize: size)
+    let frameOverride = compositor.frame(source: redSource, at: 1.0, session: sessionOverride, events: [], outputSize: size)
+
+    var pxDefault = [UInt8](repeating: 0, count: 4)
+    var pxOverride = [UInt8](repeating: 0, count: 4)
+    ciCtx.render(frameDefault, toBitmap: &pxDefault, rowBytes: 4, bounds: CGRect(x: 40, y: 40, width: 1, height: 1), format: .RGBA8, colorSpace: CGColorSpaceCreateDeviceRGB())
+    ciCtx.render(frameOverride, toBitmap: &pxOverride, rowBytes: 4, bounds: CGRect(x: 40, y: 40, width: 1, height: 1), format: .RGBA8, colorSpace: CGColorSpaceCreateDeviceRGB())
+
+    // Wallpaper override produces a visually distinct card background
+    let diff = abs(Int(pxDefault[0]) - Int(pxOverride[0])) + abs(Int(pxDefault[1]) - Int(pxOverride[1])) + abs(Int(pxDefault[2]) - Int(pxOverride[2]))
+    #expect(diff > 15)
+
+    // Verify TitleCardSpec JSON decodes optional "background" field cleanly
+    let specJSON = """
+    {"title":"Sensor","subtitle":"Monitoreo de contratos públicos","cta":"sensor.neftalirj.com","background":"Ocean Breeze"}
+    """.data(using: .utf8)!
+    let decodedSpec = try JSONDecoder().decode(TitleCardSpec.self, from: specJSON)
+    #expect(decodedSpec.background == "Ocean Breeze")
+}
+
+// Redesign #4: demo_style "portfolio" — fast, no captions, all content pages, prioritized interactions, exact timings, descriptive outro phrase
+@Test func portfolioDemoStyleAllContentPagesNoCaptionsExactTimingsAndProjectPhrase() {
+    let root = "https://sensor.neftalirj.com/"
+    let stats = "https://sensor.neftalirj.com/stadistics"
+    let news = "https://sensor.neftalirj.com/news"
+    let about = "https://sensor.neftalirj.com/about-us"
+    let emptyTbl = "https://sensor.neftalirj.com/contratos"
+
+    let homeModal = ExploredInteraction(pageUrl: root, selector: "#btn-info", interactionType: "modal", label: "Metodología", whatChanged: "revealed", resultSelector: "#infoModal", visualChangeSize: 0.30, interestScore: 80, closeSelector: "#infoModal button[data-bs-dismiss=\"modal\"]")
+    let homeHover = ExploredInteraction(pageUrl: root, selector: ".kpi-card-1", interactionType: "hover_card", label: "Contratos", whatChanged: "styled", resultSelector: ".kpi-card-1", visualChangeSize: 0.14, interestScore: 76)
+    let donut = ExploredInteraction(pageUrl: stats, selector: "#donut .recharts-sector:nth-of-type(1)", interactionType: "chart_tooltip", label: "Procedimientos", whatChanged: "tooltip", resultSelector: "#donut", visualChangeSize: 0.25, interestScore: 90, groupKey: "#donut", tooltipText: "Licitación pública: 2,705")
+    let bar = ExploredInteraction(pageUrl: stats, selector: "#bars .recharts-bar-rectangle:nth-of-type(1)", interactionType: "chart_tooltip", label: "Contratos", whatChanged: "tooltip", resultSelector: "#bars", visualChangeSize: 0.28, interestScore: 88, groupKey: "#bars", tooltipText: "2014 Contratos: 884")
+
+    let report = WebExplorationReport(
+        rootUrl: root,
+        pagesVisited: 5,
+        discardedPages: [],
+        pages: [
+            ExploredPage(url: root, title: "Sensor", pageType: "landing_page", headings: ["Periodismo de datos"], overlays: [], interactions: [homeModal, homeHover], language: "es", metaDescription: "Plataforma de periodismo de datos para detectar riesgos en compras públicas de Coahuila."),
+            ExploredPage(url: stats, title: "Estadísticas | Sensor", pageType: "dashboard", headings: ["Estadísticas"], overlays: [], interactions: [donut, bar], language: "es", navLinkSelector: "a[href='/stadistics']", navLinkFromUrl: root, navLinkLabel: "Estadísticas"),
+            ExploredPage(url: news, title: "Noticias | Sensor", pageType: "landing_page", headings: ["Noticias"], overlays: [], interactions: [], language: "es", navLinkSelector: "a[href='/news']", navLinkFromUrl: root, navLinkLabel: "Noticias", contentCardSelectors: [".news-1", ".news-2"]),
+            ExploredPage(url: about, title: "Quiénes somos | Sensor", pageType: "landing_page", headings: ["Quiénes somos"], overlays: [], interactions: [], language: "es", navLinkSelector: "a[href='/about-us']", navLinkFromUrl: root, navLinkLabel: "Quiénes somos", contentCardSelectors: [".team-1"]),
+            ExploredPage(url: emptyTbl, title: "Contratos | Sensor", pageType: "dashboard", headings: ["Contratos"], overlays: [], interactions: [], language: "es", navLinkSelector: "a[href='/contratos']", navLinkFromUrl: root, navLinkLabel: "Contratos", hasEmptyMainTable: true)
+        ],
+        topInteractions: [donut, bar, homeModal, homeHover],
+        language: "es"
+    )
+
+    let story = ProductStoryDirector.buildPortfolio(from: report)
+    let steps = story.scenes.flatMap(\.steps)
+
+    // No captions anywhere
+    #expect(story.captionsEnabled == false)
+    #expect(story.scenes.allSatisfy { $0.caption.isEmpty })
+    #expect(steps.allSatisfy { ($0.caption ?? "").isEmpty })
+
+    // Visits ALL 4 content pages (and skips empty-table page)
+    #expect(steps.contains(where: { $0.selector == "a[href='/stadistics']" }))
+    #expect(steps.contains(where: { $0.selector == "a[href='/news']" }))
+    #expect(steps.contains(where: { $0.selector == "a[href='/about-us']" }))
+    #expect(!steps.contains(where: { $0.selector == "a[href='/contratos']" }))
+
+    // Exact portfolio timings: cursor 0.5s; hold 0.65s (0.9s on charts); modal close 0.55s
+    let donutStep = steps.first(where: { $0.selector == donut.selector })
+    let barStep = steps.first(where: { $0.selector == bar.selector })
+    let hoverStep = steps.first(where: { $0.selector == homeHover.selector })
+    let modalCloseStep = steps.first(where: { $0.selector == homeModal.closeSelector })
+    #expect(donutStep?.cursorMoveDuration == 0.5)
+    #expect(donutStep?.hold == 0.9)
+    #expect(barStep?.hold == 0.9)
+    #expect(hoverStep?.cursorMoveDuration == 0.5)
+    #expect(hoverStep?.hold == 0.65)
+    #expect(modalCloseStep?.duration == 0.55)
+
+    // Outro carries descriptive project phrase from metaDescription & clean domain
+    #expect(story.outroCard?.title == "Sensor")
+    #expect(story.outroCard?.cta == "sensor.neftalirj.com")
+    #expect(story.outroCard?.subtitle?.contains("compras públicas") == true)
 }

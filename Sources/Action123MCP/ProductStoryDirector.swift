@@ -662,6 +662,429 @@ public enum ProductStoryDirector {
         return storyboard
     }
 
+    /// Builds a fast, comprehensive `"portfolio"` showcase storyboard:
+    /// - No captions (`captionsEnabled = false`, empty scene/step captions)
+    /// - Visits ALL content pages (skipping empty-table pages)
+    /// - Prioritizes hovers, charts (donut + bar), modals, and forms
+    /// - Crisp portfolio pacing: cursor 0.5s; hold 0.65s (0.9s on charts for tooltip readability); modal close 0.55s
+    /// - Outro card with a descriptive phrase summarizing the project
+    public static func buildPortfolio(
+        from exploration: WebExplorationReport,
+        productDescription: String? = nil,
+        zoomScale: Double = 1.45
+    ) -> DemoStoryboard {
+        let cursorMove = 0.5
+        let standardHold = 0.65
+        let chartHold = 0.9
+        let modalCloseDuration = 0.55
+        let zoomDelay = 0.10
+        let zoomIn = 0.45
+        let zoomOut = 0.40
+
+        let rootNorm = normalizeURL(exploration.rootUrl)
+        let eligiblePages = exploration.pages.filter { page in
+            let norm = normalizeURL(page.url)
+            if norm == rootNorm { return true }
+            return page.hasEmptyMainTable != true
+        }
+        let rootPage = eligiblePages.first ?? exploration.pages.first
+        let lang = detectLanguage(from: exploration)
+        let isSpanish = lang.hasPrefix("es")
+
+        let rawTitle = rootPage?.title ?? (isSpanish ? "Proyecto web" : "Web Project")
+        let brandName = extractBrandName(from: rawTitle, urlString: exploration.rootUrl)
+        let domainName = cleanDomain(from: exploration.rootUrl)
+        let projectPhrase = buildProjectPhrase(
+            from: exploration,
+            eligiblePages: eligiblePages,
+            brandName: brandName,
+            productDescription: productDescription,
+            isSpanish: isSpanish
+        )
+
+        var scenes: [DemoScene] = []
+        var visitedPages: Set<String> = [rootNorm]
+        var usedSelectors: Set<String> = []
+        var usedFormKey: String? = nil
+        var formFieldsUsed = 0
+        var usedFieldKindsInForm: Set<String> = []
+        var usedFormFieldSignatures: Set<String> = []
+        var modalsUsed = 0
+        var chartHoversByGroup: [String: Int] = [:]
+        var usedTooltipSignatures: Set<String> = []
+
+        // Brief opening beat on the landing screen (0.65s, no caption)
+        scenes.append(DemoScene(
+            title: isSpanish ? "Inicio" : "Opening",
+            caption: "",
+            steps: [
+                DemoStep(action: .wait, caption: nil, duration: standardHold)
+            ]
+        ))
+
+        func portfolioInteractionRank(_ item: ExploredInteraction) -> Double {
+            let bonus: Double
+            switch item.interactionType {
+            case "chart_tooltip": bonus = 60
+            case "hover_card", "tooltip", "menu": bonus = 52
+            case "modal": bonus = 46
+            case "form_input", "select": bonus = 40
+            case "tab", "accordion": bonus = 30
+            default: bonus = 15
+            }
+            return item.interestScore + bonus
+        }
+
+        func chartGroupKey(for item: ExploredInteraction) -> String {
+            let pNorm = normalizeURL(item.pageUrl)
+            let rawGroup = (item.groupKey?.isEmpty == false ? item.groupKey! : (item.resultSelector ?? "chart"))
+            return "\(pNorm)|\(rawGroup)"
+        }
+
+        func chartGeometryKind(_ item: ExploredInteraction) -> String {
+            let s = item.selector.lowercased()
+            if s.contains("bar") || s.contains("rect") { return "bar" }
+            if s.contains("sector") || s.contains("pie") || s.contains("path") { return "donut" }
+            return "other"
+        }
+
+        func isFormControl(_ item: ExploredInteraction) -> Bool {
+            item.interactionType == "form_input" || item.interactionType == "select"
+        }
+
+        func canUse(_ item: ExploredInteraction) -> Bool {
+            let pNorm = normalizeURL(item.pageUrl)
+            let key = "\(pNorm)|\(item.selector)"
+            if usedSelectors.contains(key) { return false }
+            if shouldSkipInteraction(item, language: lang) { return false }
+            if item.interactionType == "modal" && modalsUsed >= 1 { return false }
+            if item.interactionType == "chart_tooltip" || item.interactionType == "tooltip" {
+                let cKey = chartGroupKey(for: item)
+                if (chartHoversByGroup[cKey] ?? 0) >= 2 { return false }
+                if let tip = item.tooltipText?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
+                   !tip.isEmpty, usedTooltipSignatures.contains(tip) {
+                    return false
+                }
+            }
+            if isFormControl(item) {
+                guard let kind = resolvedRecognizedFieldKind(for: item) else { return false }
+                let fKey = "\(pNorm)|\(item.formSelector ?? "page-form")"
+                let fSig = "\(item.selector.lowercased())|\(VirtualClockScript.sanitizeHumanLabel(item.label, fallback: "").lowercased())"
+                if usedFormFieldSignatures.contains(fSig) || usedFormFieldSignatures.contains(item.selector.lowercased()) {
+                    return false
+                }
+                if let existing = usedFormKey {
+                    if existing != fKey || formFieldsUsed >= 3 || usedFieldKindsInForm.contains(kind) {
+                        return false
+                    }
+                }
+            }
+            return true
+        }
+
+        func markUsed(_ item: ExploredInteraction) {
+            let pNorm = normalizeURL(item.pageUrl)
+            usedSelectors.insert("\(pNorm)|\(item.selector)")
+            if item.interactionType == "modal" { modalsUsed += 1 }
+            if item.interactionType == "chart_tooltip" || item.interactionType == "tooltip" {
+                let cKey = chartGroupKey(for: item)
+                chartHoversByGroup[cKey] = (chartHoversByGroup[cKey] ?? 0) + 1
+                if let tip = item.tooltipText?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(), !tip.isEmpty {
+                    usedTooltipSignatures.insert(tip)
+                }
+            }
+            if isFormControl(item), let kind = resolvedRecognizedFieldKind(for: item) {
+                usedFormKey = "\(pNorm)|\(item.formSelector ?? "page-form")"
+                formFieldsUsed += 1
+                usedFieldKindsInForm.insert(kind)
+                usedFormFieldSignatures.insert("\(item.selector.lowercased())|\(VirtualClockScript.sanitizeHumanLabel(item.label, fallback: "").lowercased())")
+                usedFormFieldSignatures.insert(item.selector.lowercased())
+            }
+        }
+
+        func buildStep(for item: ExploredInteraction, page: ExploredPage) -> [DemoStep] {
+            let isChart = item.interactionType == "chart_tooltip"
+            let hold = isChart ? chartHold : standardHold
+            let stepAction: DemoStep.Action
+            var textArg: String? = nil
+            var valueArg: String? = nil
+
+            switch item.interactionType {
+            case "chart_tooltip", "hover", "tooltip", "menu", "hover_card":
+                stepAction = .hover
+            case "form_input", "search":
+                stepAction = .typeText
+                let fallback = realInteractionFallbackLabel(item: item, page: page, isSpanish: isSpanish)
+                let cleanLbl = VirtualClockScript.sanitizeHumanLabel(item.label, fallback: fallback)
+                textArg = VirtualClockScript.dummyFormValue(fieldKind: item.fieldKind, label: cleanLbl, language: lang)
+            case "select", "filter":
+                stepAction = .selectOption
+                valueArg = nil
+            default:
+                stepAction = .click
+            }
+
+            let minDur = cursorMove + zoomDelay + zoomIn + hold + zoomOut
+            var steps: [DemoStep] = [
+                DemoStep(
+                    action: stepAction,
+                    selector: item.selector,
+                    focusSelector: item.resultSelector,
+                    text: textArg,
+                    value: valueArg,
+                    caption: nil,
+                    cursorMoveDuration: cursorMove,
+                    zoomDelay: zoomDelay,
+                    zoomInDuration: zoomIn,
+                    zoomOutDuration: zoomOut,
+                    hold: hold,
+                    zoomScale: zoomScale,
+                    duration: (minDur * 20).rounded() / 20
+                )
+            ]
+
+            if item.interactionType == "modal" {
+                if let closeSel = item.closeSelector, !closeSel.isEmpty {
+                    steps.append(DemoStep(
+                        action: .click,
+                        selector: closeSel,
+                        caption: nil,
+                        cursorMoveDuration: 0.35,
+                        zoomDelay: 0.05,
+                        zoomInDuration: 0.0,
+                        zoomOutDuration: 0.0,
+                        hold: 0.15,
+                        zoomScale: 1.0,
+                        duration: modalCloseDuration
+                    ))
+                } else {
+                    steps.append(DemoStep(
+                        action: .pressKey,
+                        key: "Escape",
+                        caption: nil,
+                        duration: modalCloseDuration
+                    ))
+                }
+            }
+            return steps
+        }
+
+        // Order pages: root first, then ALL content pages (content-rich before form-only)
+        let secondaryPages = eligiblePages
+            .filter { normalizeURL($0.url) != rootNorm }
+            .sorted { pageContentScore($0) > pageContentScore($1) }
+        let orderedPages: [ExploredPage] = (rootPage.map { [$0] } ?? []) + secondaryPages
+
+        for page in orderedPages {
+            let pNorm = normalizeURL(page.url)
+            let isRoot = (pNorm == rootNorm)
+            if !isRoot && visitedPages.contains(pNorm) { continue }
+
+            // Skip form-only secondary pages if we already showcased a form elsewhere
+            if !isRoot && page.isFormOnlyPage == true && usedFormKey != nil {
+                continue
+            }
+
+            // Collect interactions for this page from both page.interactions and exploration.topInteractions
+            var pagePool: [ExploredInteraction] = []
+            var seenLocal: Set<String> = []
+            for item in page.interactions + exploration.topInteractions where normalizeURL(item.pageUrl) == pNorm {
+                if seenLocal.insert(item.selector).inserted {
+                    pagePool.append(item)
+                }
+            }
+            let ranked = pagePool.sorted { portfolioInteractionRank($0) > portfolioInteractionRank($1) }
+
+            var selectedForPage: [ExploredInteraction] = []
+
+            // 1. Charts first (round-robin across donut + bar geometries, up to 4 chart hovers per page)
+            let charts = ranked.filter { $0.interactionType == "chart_tooltip" }
+            if !charts.isEmpty {
+                var touchedGroups: Set<String> = []
+                var touchedKinds: Set<String> = []
+                for item in charts where selectedForPage.count < 4 {
+                    let gKey = chartGroupKey(for: item)
+                    let kind = chartGeometryKind(item)
+                    if touchedGroups.contains(gKey) || touchedKinds.contains(kind) { continue }
+                    if canUse(item) {
+                        markUsed(item)
+                        selectedForPage.append(item)
+                        touchedGroups.insert(gKey)
+                        touchedKinds.insert(kind)
+                    }
+                }
+                for item in charts where selectedForPage.count < 4 {
+                    let gKey = chartGroupKey(for: item)
+                    if touchedGroups.contains(gKey) { continue }
+                    if canUse(item) {
+                        markUsed(item)
+                        selectedForPage.append(item)
+                        touchedGroups.insert(gKey)
+                    }
+                }
+                for item in charts where selectedForPage.count < 4 {
+                    if canUse(item) {
+                        markUsed(item)
+                        selectedForPage.append(item)
+                    }
+                }
+            }
+
+            // 2. Prioritized hovers, modal (max 1), form (max 3 fields), and tabs/accordions
+            let pageLimit = isRoot ? 4 : 3
+            for item in ranked {
+                if selectedForPage.count >= pageLimit { break }
+                if item.interactionType == "chart_tooltip" { continue }
+                if canUse(item) {
+                    markUsed(item)
+                    selectedForPage.append(item)
+                }
+            }
+
+            var pageSteps: [DemoStep] = []
+            if !isRoot {
+                if let linkSel = page.navLinkSelector, !linkSel.isEmpty {
+                    pageSteps.append(DemoStep(
+                        action: .click,
+                        selector: linkSel,
+                        caption: nil,
+                        cursorMoveDuration: cursorMove,
+                        zoomDelay: 0.05,
+                        hold: standardHold,
+                        zoomScale: 1.0,
+                        duration: 1.3
+                    ))
+                } else {
+                    pageSteps.append(DemoStep(
+                        action: .navigate,
+                        url: page.url,
+                        caption: nil,
+                        duration: 0.9
+                    ))
+                }
+                visitedPages.insert(pNorm)
+            }
+
+            for item in selectedForPage {
+                pageSteps.append(contentsOf: buildStep(for: item, page: page))
+            }
+
+            // For content pages without dynamic interactions, hover their cards or smooth-scroll (fast)
+            if selectedForPage.isEmpty {
+                let cards = (page.contentCardSelectors ?? []).prefix(2)
+                if !cards.isEmpty {
+                    for cardSel in cards {
+                        pageSteps.append(DemoStep(
+                            action: .hover,
+                            selector: cardSel,
+                            caption: nil,
+                            cursorMoveDuration: cursorMove,
+                            zoomDelay: zoomDelay,
+                            zoomInDuration: zoomIn,
+                            zoomOutDuration: zoomOut,
+                            hold: standardHold,
+                            zoomScale: 1.35,
+                            duration: 2.1
+                        ))
+                    }
+                } else if !isRoot || (page.scrollHeight ?? 0) > 1000 {
+                    let scrollTarget = min(max((page.scrollHeight ?? 1200) * 0.38, 320), 680)
+                    pageSteps.append(DemoStep(
+                        action: .scrollTo,
+                        scrollY: scrollTarget,
+                        caption: nil,
+                        duration: 1.4
+                    ))
+                }
+            }
+
+            if !pageSteps.isEmpty {
+                let pageLabel = realNavigationLabel(page, fallbackURL: page.url, isSpanish: isSpanish)
+                scenes.append(DemoScene(title: pageLabel, caption: "", steps: pageSteps))
+            }
+        }
+
+        let outroCard = TitleCardSpec(
+            title: brandName,
+            subtitle: projectPhrase,
+            cta: domainName.isEmpty ? nil : domainName,
+            duration: 2.4
+        )
+
+        var storyboard = DemoStoryboard(
+            title: isSpanish ? "\(brandName) — Portafolio" : "\(brandName) — Portfolio",
+            url: exploration.rootUrl,
+            productType: rootPage?.pageType ?? "web_app",
+            productSummary: projectPhrase,
+            scenes: scenes,
+            outroCard: outroCard,
+            captionsEnabled: false
+        )
+        storyboard.validationWarnings = StoryboardValidator.validate(storyboard)
+        return storyboard
+    }
+
+    /// Builds a concise, human-readable project description phrase for the portfolio outro card.
+    public static func buildProjectPhrase(
+        from exploration: WebExplorationReport,
+        eligiblePages: [ExploredPage],
+        brandName: String,
+        productDescription: String?,
+        isSpanish: Bool
+    ) -> String {
+        if let explicit = productDescription?.trimmingCharacters(in: .whitespacesAndNewlines), !explicit.isEmpty {
+            return VirtualClockScript.sentenceCasePreservingAcronyms(explicit)
+        }
+        let rootPage = eligiblePages.first ?? exploration.pages.first
+
+        // 1. Prefer <meta name="description"> when present and meaningful
+        if let meta = rootPage?.metaDescription?.trimmingCharacters(in: .whitespacesAndNewlines),
+           meta.count >= 18 {
+            let firstSentence = meta.split(separator: ".").first.map(String.init) ?? meta
+            let clean = VirtualClockScript.sentenceCasePreservingAcronyms(firstSentence)
+            if clean.count >= 14 {
+                return clean.count > 110 ? CaptionOverlay.sanitize(clean, maxWords: 14) : clean
+            }
+        }
+
+        // 2. Prefer descriptive part of <title> (e.g. "Administradora y recuperadora de cartera... | Secorse")
+        if let rawTitle = rootPage?.title {
+            for sep in [" | ", " — ", " - ", " · "] {
+                if rawTitle.contains(sep) {
+                    let parts = rawTitle.components(separatedBy: sep)
+                        .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+                        .filter { $0.caseInsensitiveCompare(brandName) != .orderedSame && $0.count >= 16 }
+                    if let descPart = parts.max(by: { $0.count < $1.count }) {
+                        let clean = VirtualClockScript.sentenceCasePreservingAcronyms(descPart)
+                        return clean.count > 110 ? CaptionOverlay.sanitize(clean, maxWords: 14) : clean
+                    }
+                }
+            }
+        }
+
+        // 3. Prefer visible hero heading if descriptive
+        if let hero = rootPage?.heroHeading?.trimmingCharacters(in: .whitespacesAndNewlines),
+           hero.count >= 14, !isNumericOnly(hero) {
+            return VirtualClockScript.sentenceCasePreservingAcronyms(hero)
+        }
+
+        // 4. Synthesize from real content page titles (e.g. "Plataforma de estadísticas, noticias y gestión")
+        let sectionNames = eligiblePages
+            .dropFirst()
+            .filter { $0.isFormOnlyPage != true }
+            .map { realNavigationLabel($0, fallbackURL: $0.url, isSpanish: isSpanish).lowercased() }
+            .filter { !$0.isEmpty && $0 != brandName.lowercased() }
+            .prefix(3)
+        if !sectionNames.isEmpty {
+            let joined = sectionNames.joined(separator: ", ")
+            return isSpanish
+                ? "Plataforma web de \(joined)"
+                : "Web platform for \(joined)"
+        }
+
+        return isSpanish ? "Plataforma digital \(brandName)" : "\(brandName) web platform"
+    }
+
     /// Estimates the actual rendered video duration (matching WebDemoEngine's selector choreography phases).
     public static func estimatedRealDuration(scenes: [DemoScene], extraDuration: Double = 0.0) -> Double {
         var total = extraDuration

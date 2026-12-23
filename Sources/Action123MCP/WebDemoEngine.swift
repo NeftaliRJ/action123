@@ -467,6 +467,9 @@ public final class WebDemoEngine: NSObject, WKNavigationDelegate {
                 && !/(login|iniciar sesión|cerrar|logout|delete|eliminar)/i.test(a.text)
             );
 
+            const metaDescEl = document.querySelector('meta[name="description"], meta[property="og:description"]');
+            const metaDescription = (metaDescEl && metaDescEl.getAttribute('content') ? metaDescEl.getAttribute('content') : '').trim().replace(/\\s+/g, ' ').slice(0, 180) || null;
+
             return JSON.stringify({
                 url: window.location.href,
                 title: document.title || window.location.hostname,
@@ -484,7 +487,8 @@ public final class WebDemoEngine: NSObject, WKNavigationDelegate {
                 language: rawHtmlLang || null,
                 visibleSample: visibleSample,
                 primaryCtaText: ctaCandidate ? ctaCandidate.text : null,
-                heroHeading: heroHeading
+                heroHeading: heroHeading,
+                metaDescription: metaDescription
             });
         })();
         """
@@ -511,6 +515,7 @@ public final class WebDemoEngine: NSObject, WKNavigationDelegate {
             let visibleSample: String?
             let primaryCtaText: String?
             let heroHeading: String?
+            let metaDescription: String?
         }
         let raw = try JSONDecoder().decode(RawInspection.self, from: data)
         let detectedLang = VirtualClockScript.detectLanguage(
@@ -533,7 +538,8 @@ public final class WebDemoEngine: NSObject, WKNavigationDelegate {
             visibilityState: raw.visibilityState,
             language: detectedLang,
             primaryCtaText: raw.primaryCtaText,
-            heroHeading: raw.heroHeading
+            heroHeading: raw.heroHeading,
+            metaDescription: raw.metaDescription
         )
     }
 
@@ -768,6 +774,14 @@ public final class WebDemoEngine: NSObject, WKNavigationDelegate {
             frameIndex += 1
         }
 
+        func resolveCardBackground(_ raw: String?) -> CanvasStyle.BackgroundPreset? {
+            guard let name = raw?.trimmingCharacters(in: .whitespacesAndNewlines), !name.isEmpty else { return nil }
+            return CanvasStyle.BackgroundPreset(rawValue: name)
+                ?? CanvasStyle.BackgroundPreset.allCases.first { $0.rawValue.caseInsensitiveCompare(name) == .orderedSame }
+        }
+
+        let effectiveCaptionsEnabled = captionsEnabled && (storyboard.captionsEnabled ?? true)
+
         // Optional Intro Title Card
         let resolvedIntro = introCard ?? storyboard.introCard
         if let intro = resolvedIntro {
@@ -778,7 +792,9 @@ public final class WebDemoEngine: NSObject, WKNavigationDelegate {
                 title: intro.title,
                 subtitle: intro.subtitle,
                 cta: intro.cta,
-                logoPath: intro.logoPath
+                logoPath: intro.logoPath,
+                fadeOut: true,
+                background: resolveCardBackground(intro.background)
             ))
             lastBuffer = try await captureFreshBuffer()
             let introFrames = max(1, Int((introDur * 60).rounded()))
@@ -1094,7 +1110,7 @@ public final class WebDemoEngine: NSObject, WKNavigationDelegate {
             let rawCaption = step.caption ?? entry.sceneCaption
             let cleanCaption = CaptionOverlay.sanitize(rawCaption, maxWords: 6)
             var captionIdxForStep: Int?
-            if captionsEnabled && !cleanCaption.isEmpty {
+            if effectiveCaptionsEnabled && !cleanCaption.isEmpty {
                 if let lastCap = captionSegments.last, lastCap.text == cleanCaption, abs(lastCap.endTime - stepStart) < 0.05 {
                     captionIdxForStep = captionSegments.count - 1
                     captionSegments[captionSegments.count - 1] = CaptionSegment(
@@ -1410,7 +1426,8 @@ public final class WebDemoEngine: NSObject, WKNavigationDelegate {
                 subtitle: outro.subtitle,
                 cta: outro.cta,
                 logoPath: outro.logoPath,
-                fadeOut: false
+                fadeOut: false,
+                background: resolveCardBackground(outro.background)
             ))
             let outroFrames = max(1, Int((outroDur * 60).rounded()))
             for _ in 0..<outroFrames {
@@ -1432,7 +1449,7 @@ public final class WebDemoEngine: NSObject, WKNavigationDelegate {
         try eventData.write(to: eventsURL)
 
         var finalStyle = style
-        finalStyle.showCaptions = captionsEnabled
+        finalStyle.showCaptions = effectiveCaptionsEnabled
 
         let session = RecordingSession(
             rawVideoURL: rawVideoURL,
