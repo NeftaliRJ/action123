@@ -816,14 +816,15 @@ public final class WebDemoEngine: NSObject, WKNavigationDelegate {
         var lastSceneIndex = -1
         var skippedScenes: Set<Int> = []
 
-        /// Steps virtual clock and captures frames while modal/backdrop close animations finish (up to 24 frames = 0.4s).
-        func settleModalCloseFrames(maxFrames: Int = 24) async throws {
+        /// Steps virtual clock and captures frames while modal/backdrop close animations finish (up to 45 frames = 0.75s).
+        func settleModalCloseFrames(maxFrames: Int = 45) async throws {
             await enableVirtualClock()
             var settled = 0
             for _ in 0..<maxFrames {
                 let st = await stepVirtualClock(ms: 1000.0 / 60.0)
                 let stillOpen = !(await visibleOpenModals()).isEmpty
-                if st.dirty || st.activeAnimations > 0 || st.pendingRAF > 0 || stillOpen {
+                let backdropActive = await hasVisibleOrTransitioningModalBackdrop()
+                if st.dirty || st.activeAnimations > 0 || st.pendingRAF > 0 || stillOpen || backdropActive {
                     if let fresh = try await captureFreshBuffer() { lastBuffer = fresh }
                     settled = 0
                 } else {
@@ -832,7 +833,7 @@ public final class WebDemoEngine: NSObject, WKNavigationDelegate {
                 cursorEvents.append(CursorEvent(timestamp: elapsed, normalizedX: currentCursor.x, normalizedY: currentCursor.y, kind: .move))
                 if let buf = lastBuffer { try await appendFrame(buf) }
                 elapsed += 1.0 / 60.0
-                if !stillOpen && st.activeAnimations == 0 && st.pendingRAF == 0 && settled >= 2 {
+                if !stillOpen && !backdropActive && st.activeAnimations == 0 && st.pendingRAF == 0 && settled >= 2 {
                     break
                 }
             }
@@ -903,6 +904,33 @@ public final class WebDemoEngine: NSObject, WKNavigationDelegate {
                             continue
                         }
                     }
+                }
+            }
+
+            // Never begin the next step while a .modal-backdrop is still visible or transitioning
+            // (unless this step intentionally interacts with or dismisses a currently open modal).
+            let openBeforeStep = await visibleOpenModals()
+            var stepTargetsOpenModal = false
+            if !openBeforeStep.isEmpty {
+                if step.action == .pressKey && (step.key ?? step.text ?? "").lowercased() == "escape" {
+                    stepTargetsOpenModal = true
+                } else if let tSel = step.selector ?? step.focusSelector {
+                    for om in openBeforeStep {
+                        if tSel == om.selector {
+                            stepTargetsOpenModal = true
+                            break
+                        }
+                        if await isSelectorInsideModal(selector: tSel, modalSelector: om.selector) {
+                            stepTargetsOpenModal = true
+                            break
+                        }
+                    }
+                }
+            }
+            if !stepTargetsOpenModal {
+                let backdropStillActive = await hasVisibleOrTransitioningModalBackdrop()
+                if backdropStillActive {
+                    try await settleModalCloseFrames(maxFrames: 60)
                 }
             }
             // Handle navigation / go_back / wait_for before choreography
@@ -1385,14 +1413,12 @@ public final class WebDemoEngine: NSObject, WKNavigationDelegate {
                 f += 1
             }
 
-            if useVirtualClock {
-                await disableVirtualClock()
-            }
             currentCursor = targetPoint
             elapsed += Double(framesInStep) / 60.0
 
-            // Point #2: If this step attempted to close a modal (Escape or dismiss/close button),
-            // verify the modal is actually no longer visible; otherwise try its own [data-bs-dismiss] -> Escape -> warning.
+            // Point #2 & Backdrop settle: If this step attempted to close a modal (Escape or dismiss/close button),
+            // finish any remaining modal/backdrop fade-out BEFORE disabling the virtual clock so Bootstrap's
+            // queued transition timers complete cleanly, then verify no modal or backdrop remains.
             let wasModalCloseAttempt: Bool = {
                 if step.action == .pressKey && (step.key ?? step.text ?? "").lowercased() == "escape" {
                     return true
@@ -1404,11 +1430,20 @@ public final class WebDemoEngine: NSObject, WKNavigationDelegate {
             }()
             if wasModalCloseAttempt {
                 let openNow = await visibleOpenModals()
-                if !openNow.isEmpty {
-                    // First let any ongoing close fade settle under virtual clock, then escalate to [data-bs-dismiss] -> Escape
-                    try await settleModalCloseFrames(maxFrames: 16)
-                    _ = try await forceVerifyModalsClosed(contextLabel: "after close step '\(step.selector ?? step.key ?? "Escape")'")
+                let backdropNow = await hasVisibleOrTransitioningModalBackdrop()
+                if !openNow.isEmpty || backdropNow {
+                    try await settleModalCloseFrames(maxFrames: 45)
+                    let stillOpenAfterSettle = await visibleOpenModals()
+                    if !stillOpenAfterSettle.isEmpty {
+                        _ = try await forceVerifyModalsClosed(contextLabel: "after close step '\(step.selector ?? step.key ?? "Escape")'")
+                    }
+                    if await hasVisibleOrTransitioningModalBackdrop() {
+                        try await settleModalCloseFrames(maxFrames: 45)
+                    }
                 }
+            }
+            if useVirtualClock {
+                await disableVirtualClock()
             }
         }
 
@@ -1775,6 +1810,28 @@ public final class WebDemoEngine: NSObject, WKNavigationDelegate {
             try? await Task.sleep(nanoseconds: 50_000_000)
         }
         return false
+    }
+
+    /// Returns true if any non-hidden `.modal-backdrop` is still visible or mid-transition.
+    public func hasVisibleOrTransitioningModalBackdrop() async -> Bool {
+        let js = """
+        (function() {
+            for (const bd of document.querySelectorAll('.modal-backdrop')) {
+                if (bd.classList.contains('a123-hidden-backdrop')) continue;
+                const st = window.getComputedStyle(bd);
+                if (st.display === 'none' || st.visibility === 'hidden') continue;
+                const op = parseFloat(st.opacity);
+                const anims = typeof bd.getAnimations === 'function'
+                    ? bd.getAnimations().filter(a => a.playState === 'running' || a.playState === 'paused')
+                    : [];
+                if (op > 0.005 || anims.length > 0 || bd.classList.contains('show')) {
+                    return true;
+                }
+            }
+            return false;
+        })();
+        """
+        return (try? await evaluateJavaScriptWithTimeout(js, timeoutSeconds: 10.0, context: "hasVisibleOrTransitioningModalBackdrop") as? Bool) ?? false
     }
 
     func visibleOpenModals() async -> [(selector: String, dismissSelector: String?)] {

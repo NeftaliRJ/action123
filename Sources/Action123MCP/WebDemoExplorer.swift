@@ -98,7 +98,8 @@ extension WebDemoEngine {
                     let interactions = try await probeInteractions(
                         pageURL: report.url,
                         language: pageLang,
-                        pageContextLabel: pageContextLabel
+                        pageContextLabel: pageContextLabel,
+                        isRootPage: isRootPage
                     )
                     allInteractions.append(contentsOf: interactions)
 
@@ -139,7 +140,7 @@ extension WebDemoEngine {
 
         let top = allInteractions
             .sorted { $0.interestScore > $1.interestScore }
-            .prefix(28)
+            .prefix(40)
 
         let detectedLanguage = exploredPages.first?.language ?? "en"
 
@@ -322,7 +323,7 @@ extension WebDemoEngine {
         return arr
     }
 
-    private func probeInteractions(pageURL: String, language: String, pageContextLabel: String) async throws -> [ExploredInteraction] {
+    private func probeInteractions(pageURL: String, language: String, pageContextLabel: String, isRootPage: Bool = false) async throws -> [ExploredInteraction] {
         // Trigger lazy-hydrated islands/charts below the fold (e.g. Astro client:visible bar charts)
         let hydrateJS = """
         (function() {
@@ -339,8 +340,10 @@ extension WebDemoEngine {
             try? await Task.sleep(nanoseconds: 100_000_000)
         }
 
+        let isRootJS = isRootPage ? "true" : "false"
         let candidatesJS = """
         (function() {
+            const isRootPage = \(isRootJS);
             \(VirtualClockScript.uniqueSelectorHelperJS)
             function isVis(el, minSize) {
                 const st = window.getComputedStyle(el);
@@ -387,6 +390,10 @@ extension WebDemoEngine {
             function cleanText(s) {
                 return (s || '').trim().replace(/\\s+/g, ' ').replace(/^[-–—\\s]+|[-–—\\s]+$/g, '').slice(0, 60);
             }
+            function elementAbsY(el) {
+                const r = el.getBoundingClientRect();
+                return Math.round(r.top + window.scrollY);
+            }
             function nearestSectionHeading(el) {
                 const elRect = el.getBoundingClientRect();
                 let cur = el.parentElement;
@@ -418,7 +425,6 @@ extension WebDemoEngine {
             function resolveHumanLabel(el, type) {
                 const tag = el.tagName.toLowerCase();
                 if (type === 'chart_tooltip') {
-                    // Find title of THIS specific chart card (e.g. "Procedimientos", "Contrataciones", "Contratos")
                     let cur = el.closest('.recharts-wrapper, .recharts-responsive-container, svg');
                     for (let depth = 0; depth < 5 && cur && cur !== document.body; depth++) {
                         const prev = cur.previousElementSibling;
@@ -435,7 +441,6 @@ extension WebDemoEngine {
                     if (nameAttr) return nameAttr;
                     return nearestSectionHeading(el);
                 }
-                // Point #2: Form inputs & selects use ONLY label, aria-label, placeholder, or select's first option — NEVER page heading!
                 if (tag === 'input' || tag === 'textarea' || tag === 'select') {
                     if (el.id) {
                         const lbl = document.querySelector('label[for="' + CSS.escape(el.id) + '"]');
@@ -453,7 +458,6 @@ extension WebDemoEngine {
                     }
                     return '';
                 }
-                // Point #2: Modal triggers prefer the target modal's own title (e.g. "Política de Calidad")
                 if (type === 'modal') {
                     const targetSel = el.getAttribute('data-bs-target') || el.getAttribute('data-target')
                         || ((el.getAttribute('href') || '').startsWith('#') ? el.getAttribute('href') : '');
@@ -470,7 +474,7 @@ extension WebDemoEngine {
                     return '';
                 }
                 if (type === 'hover_card') {
-                    const hd = el.querySelector('h1, h2, h3, h4, h5, .card-title');
+                    const hd = el.querySelector('h1, h2, h3, h4, h5, .card-title, [class*="title"]');
                     if (hd && cleanText(hd.innerText)) return cleanText(hd.innerText);
                 }
                 const direct = cleanText(el.innerText || el.getAttribute('aria-label') || el.getAttribute('title'));
@@ -480,8 +484,9 @@ extension WebDemoEngine {
 
             const found = [];
             const seen = new Set();
+            const hoverCardEls = new Set();
 
-            // Point #5: Gather Recharts elements PER DISTINCT CHART WRAPPER (prioritizing donut + bar variety!)
+            // 1. Gather Recharts elements PER DISTINCT CHART WRAPPER (prioritizing donut + bar variety!)
             const chartWrappers = Array.from(document.querySelectorAll('.recharts-wrapper, .recharts-responsive-container, svg.recharts-surface'));
             const seenChartGroups = new Set();
             for (const wrap of chartWrappers) {
@@ -499,7 +504,6 @@ extension WebDemoEngine {
                     });
                 let chartTargets = [];
                 if (rawBarTargets.length > 0) {
-                    // Point #2: Skip near-empty bars (< 22% of max bar height/width) and pick the highest-value bars first!
                     const maxMag = Math.max(...rawBarTargets.map(b => b.mag), 1);
                     const strongBars = rawBarTargets
                         .filter(b => b.mag >= maxMag * 0.22 && b.mag >= 14)
@@ -534,7 +538,8 @@ extension WebDemoEngine {
                         tag: el.tagName.toLowerCase(),
                         insideForm: false,
                         formSelector: '',
-                        groupKey: gKey
+                        groupKey: gKey,
+                        elementY: elementAbsY(el)
                     });
                     pickedInThisChart++;
                     if (pickedInThisChart >= 2) break;
@@ -542,25 +547,159 @@ extension WebDemoEngine {
                 if (seenChartGroups.size >= 5) break;
             }
 
+            // 2. CSS :hover rule scanner for hover_card (background-position, transform, box-shadow, filter, opacity)
+            // Detects animated cards like .advantages-container even without "card" in their class name; up to 5 per group.
+            const hoverVisualPropRe = /\\b(background-position|background-position-x|background-position-y|transform|box-shadow|filter|opacity)\\s*:/i;
+            const genericTagOnlyRe = /^(\\*|html|body|div|span|p|a|li|ul|ol|img|svg|path|i|b|strong|em|small|h[1-6]|nav|header|footer|section|main|article|button|input)$/i;
+            const cssHoverBaseSelectors = [];
+            const seenCssBase = new Set();
+            function scanHoverRules(rules) {
+                for (const rule of rules) {
+                    if (rule.type === CSSRule.STYLE_RULE && rule.selectorText && rule.selectorText.includes(':hover')) {
+                        const cssTxt = (rule.style && rule.style.cssText) ? rule.style.cssText : '';
+                        if (!hoverVisualPropRe.test(cssTxt)) continue;
+                        for (const part of rule.selectorText.split(',')) {
+                            const hIdx = part.indexOf(':hover');
+                            if (hIdx < 0) continue;
+                            const base = part.slice(0, hIdx).replace(/::?[a-zA-Z-]+(\\([^)]*\\))?$/g, '').trim();
+                            if (!base || genericTagOnlyRe.test(base) || base.includes('.a123-')) continue;
+                            if (/^(nav|header|footer)\\b/i.test(base)) continue;
+                            if (!seenCssBase.has(base)) {
+                                seenCssBase.add(base);
+                                cssHoverBaseSelectors.push(base);
+                            }
+                        }
+                    } else if (rule.cssRules) {
+                        scanHoverRules(rule.cssRules);
+                    }
+                }
+            }
+            for (const sheet of Array.from(document.styleSheets || [])) {
+                try {
+                    const ownerId = sheet.ownerNode && sheet.ownerNode.id ? sheet.ownerNode.id : '';
+                    if (ownerId === 'action123-hover-clone' || ownerId === 'action123-hide-selectors') continue;
+                    if (sheet.cssRules) scanHoverRules(sheet.cssRules);
+                } catch (_) {}
+            }
+
+            let totalCssHoverCards = 0;
+            for (const baseSel of cssHoverBaseSelectors) {
+                if (totalCssHoverCards >= 10) break;
+                let matched = [];
+                try { matched = Array.from(document.querySelectorAll(baseSel)); } catch (_) { continue; }
+                let pickedInGroup = 0;
+                const gKey = 'hover_css:' + baseSel;
+                for (const el of matched) {
+                    if (pickedInGroup >= 5 || totalCssHoverCards >= 10) break;
+                    if (isCaptchaOrIframe(el)) continue;
+                    if (el.closest('nav, header, footer, .modal, [role="dialog"], form')) continue;
+                    if (!isVis(el, 40)) continue;
+                    const r = el.getBoundingClientRect();
+                    if (r.width < 80 || r.height < 60) continue;
+                    if (r.width > window.innerWidth * 0.85 || r.height > window.innerHeight * 0.85) continue;
+                    const tag = el.tagName.toLowerCase();
+                    if ((tag === 'a' || tag === 'button') && (r.width < 140 || r.height < 90)) continue;
+                    const sel = uniqueSel(el);
+                    if (!sel || seen.has(sel)) continue;
+                    seen.add(sel);
+                    hoverCardEls.add(el);
+                    found.push({
+                        selector: sel,
+                        type: 'hover_card',
+                        label: resolveHumanLabel(el, 'hover_card'),
+                        sectionHeading: nearestSectionHeading(el),
+                        href: '',
+                        inputType: '',
+                        fieldName: '',
+                        fieldId: el.id || '',
+                        placeholder: '',
+                        tag: tag,
+                        insideForm: false,
+                        formSelector: '',
+                        groupKey: gKey,
+                        elementY: elementAbsY(el)
+                    });
+                    pickedInGroup++;
+                    totalCssHoverCards++;
+                }
+            }
+
+            // 3. Root page primary buttons for color-changing :hover showcase
+            if (isRootPage) {
+                const btnQuery = 'main a.btn, main button, section a.btn, section button, a[class*="btn"], button[class*="btn"], a[class*="button"], a[class*="cta"], [role="button"], main a[href], section a[href]';
+                const btnCandidates = [];
+                for (const el of document.querySelectorAll(btnQuery)) {
+                    if (isCaptchaOrIframe(el)) continue;
+                    if (el.closest('nav, header, footer, .modal, [role="dialog"], form')) continue;
+                    if (el.hasAttribute('data-bs-toggle') || el.hasAttribute('data-toggle') || el.getAttribute('aria-haspopup') === 'dialog') continue;
+                    if (Array.from(hoverCardEls).some(hc => hc === el || hc.contains(el))) continue;
+                    if (!isVis(el, 20)) continue;
+                    const r = el.getBoundingClientRect();
+                    if (r.width < 48 || r.height < 24 || r.width > window.innerWidth * 0.7 || r.height > 120) continue;
+                    const txt = cleanText(el.innerText || el.getAttribute('aria-label') || '');
+                    if (txt.length < 2 || /^[\\d\\s.,$%+-]+$/.test(txt)) continue;
+                    const tag = el.tagName.toLowerCase();
+                    const cls = (typeof el.className === 'string' ? el.className : '').toLowerCase();
+                    const st = window.getComputedStyle(el);
+                    const hasBg = st.backgroundColor && st.backgroundColor !== 'rgba(0, 0, 0, 0)' && st.backgroundColor !== 'transparent';
+                    const hasBorder = parseFloat(st.borderTopWidth) >= 1 && st.borderTopStyle !== 'none';
+                    const looksLikeButton = tag === 'button' || el.getAttribute('role') === 'button'
+                        || /\\b(btn|button|cta)\\b/.test(cls) || hasBg || hasBorder;
+                    if (!looksLikeButton) continue;
+                    const absY = elementAbsY(el);
+                    // Prioritize above-the-fold / hero primary buttons first
+                    if (absY > window.innerHeight * 2.2) continue;
+                    btnCandidates.push({ el: el, absY: absY });
+                }
+                btnCandidates.sort((a, b) => a.absY - b.absY);
+                let pickedBtns = 0;
+                for (const bc of btnCandidates) {
+                    if (pickedBtns >= 4) break;
+                    const sel = uniqueSel(bc.el);
+                    if (!sel || seen.has(sel)) continue;
+                    seen.add(sel);
+                    found.push({
+                        selector: sel,
+                        type: 'hover_button',
+                        label: resolveHumanLabel(bc.el, 'hover_button'),
+                        sectionHeading: nearestSectionHeading(bc.el),
+                        href: bc.el.getAttribute('href') || '',
+                        inputType: bc.el.getAttribute('type') || '',
+                        fieldName: '',
+                        fieldId: bc.el.id || '',
+                        placeholder: '',
+                        tag: bc.el.tagName.toLowerCase(),
+                        insideForm: false,
+                        formSelector: '',
+                        groupKey: 'hero_buttons',
+                        elementY: bc.absY
+                    });
+                    pickedBtns++;
+                }
+            }
+
             const specs = [
-                { q: '[role="tab"], [data-tab], .tab-btn, .nav-tabs button, .nav-tabs a', type: 'tab', minSize: 16 },
-                { q: '[data-bs-toggle="modal"], [data-toggle="modal"], [data-modal], [aria-haspopup="dialog"], button[id*="modal" i], button[class*="modal" i]', type: 'modal', minSize: 16 },
-                { q: 'details > summary, .accordion-button, [aria-expanded]:not([role="tab"]), [data-accordion]', type: 'accordion', minSize: 16 },
-                { q: '[aria-haspopup="menu"], [aria-haspopup="true"], .dropdown-toggle, [class*="menu"] > button, [class*="dropdown"]', type: 'menu', minSize: 16 },
-                { q: '[data-tooltip], [data-bs-toggle="tooltip"], [title]:not(a), [class*="tooltip-trigger"], canvas', type: 'tooltip', minSize: 16 },
-                { q: '[class*="card"], article, [class*="service-item"], [class*="feature-item"]', type: 'hover_card', minSize: 16 },
-                { q: '.carousel-control-next, [data-slide="next"], [aria-label*="next" i]', type: 'carousel', minSize: 16 },
-                { q: 'select', type: 'select', minSize: 16 },
-                { q: 'input[type="search"], input[placeholder*="search" i], input[placeholder*="buscar" i]', type: 'search', minSize: 16 },
-                { q: 'input[type="text"], input[type="email"], input[type="tel"], input[type="number"], textarea', type: 'form_input', minSize: 16 }
+                { q: '[role="tab"], [data-tab], .tab-btn, .nav-tabs button, .nav-tabs a', type: 'tab', minSize: 16, limit: 4 },
+                { q: '[data-bs-toggle="modal"], [data-toggle="modal"], [data-modal], [aria-haspopup="dialog"], button[id*="modal" i], button[class*="modal" i]', type: 'modal', minSize: 16, limit: 4 },
+                { q: 'details > summary, .accordion-button, [aria-expanded]:not([role="tab"]), [data-accordion]', type: 'accordion', minSize: 16, limit: 4 },
+                { q: '[aria-haspopup="menu"], [aria-haspopup="true"], .dropdown-toggle, [class*="menu"] > button, [class*="dropdown"]', type: 'menu', minSize: 16, limit: 4 },
+                { q: '[data-tooltip], [data-bs-toggle="tooltip"], [title]:not(a), [class*="tooltip-trigger"], canvas', type: 'tooltip', minSize: 16, limit: 4 },
+                { q: '[class*="card"], article, [class*="service-item"], [class*="feature-item"]', type: 'hover_card', minSize: 16, limit: 5 },
+                { q: '.carousel-control-next, [data-slide="next"], [aria-label*="next" i]', type: 'carousel', minSize: 16, limit: 2 },
+                { q: 'select', type: 'select', minSize: 16, limit: 4 },
+                { q: 'input[type="search"], input[placeholder*="search" i], input[placeholder*="buscar" i]', type: 'search', minSize: 16, limit: 2 },
+                { q: 'input[type="text"], input[type="email"], input[type="tel"], input[type="number"], textarea', type: 'form_input', minSize: 16, limit: 6 }
             ];
 
             for (const spec of specs) {
+                let pickedForSpec = 0;
                 for (const el of document.querySelectorAll(spec.q)) {
+                    if (pickedForSpec >= spec.limit) break;
                     if (isCaptchaOrIframe(el)) continue;
                     if (!isVis(el, spec.minSize)) continue;
                     if (isEmptyTableOrSearchContext(el, spec.type)) continue;
                     if (spec.type === 'hover_card') {
+                        if (el.closest('nav, header, footer, .modal, [role="dialog"], form')) continue;
                         const r = el.getBoundingClientRect();
                         if (r.width > window.innerWidth * 0.85 || r.height > window.innerHeight * 0.85) continue;
                     }
@@ -569,6 +708,11 @@ extension WebDemoEngine {
                     seen.add(sel);
                     const formEl = el.closest('form');
                     const formSel = formEl ? uniqueSel(formEl) : '';
+                    let gKey = '';
+                    if (spec.type === 'hover_card') {
+                        const cls = (typeof el.className === 'string' ? el.className : '').trim().split(/\\s+/).filter(c => c && !c.startsWith('a123-'))[0] || el.tagName.toLowerCase();
+                        gKey = 'hover_dom:' + cls;
+                    }
                     found.push({
                         selector: sel,
                         type: spec.type,
@@ -582,12 +726,13 @@ extension WebDemoEngine {
                         tag: el.tagName.toLowerCase(),
                         insideForm: Boolean(formEl || el.getAttribute('form')),
                         formSelector: formSel,
-                        groupKey: ''
+                        groupKey: gKey,
+                        elementY: elementAbsY(el)
                     });
-                    if (found.filter(f => f.type === spec.type).length >= 4) break;
+                    pickedForSpec++;
                 }
             }
-            return JSON.stringify(found.slice(0, 30));
+            return JSON.stringify(found.slice(0, 48));
         })();
         """
 
@@ -605,6 +750,7 @@ extension WebDemoEngine {
             let insideForm: Bool
             let formSelector: String
             let groupKey: String
+            let elementY: Double?
         }
 
         guard let str = try await evaluateJavaScriptWithTimeout(candidatesJS, timeoutSeconds: 20.0, context: "explore.candidates") as? String,
@@ -666,6 +812,7 @@ extension WebDemoEngine {
                 formSelector: cand.formSelector.isEmpty ? nil : cand.formSelector,
                 groupKey: cand.groupKey.isEmpty ? nil : cand.groupKey,
                 sectionHeading: cand.sectionHeading.isEmpty ? nil : cand.sectionHeading,
+                elementY: cand.elementY,
                 language: language
             ) {
                 if probed.visualChangeSize > 0.001 {
@@ -726,6 +873,7 @@ extension WebDemoEngine {
         formSelector: String?,
         groupKey: String?,
         sectionHeading: String?,
+        elementY: Double?,
         language: String
     ) async throws -> ExploredInteraction? {
         // Point #5: Scroll off-screen elements (such as bar charts below the fold) into view before probing
@@ -756,28 +904,63 @@ extension WebDemoEngine {
                     w: r.width,
                     h: r.height,
                     bg: st.backgroundColor,
+                    bgPos: st.backgroundPosition,
+                    bgImg: st.backgroundImage,
                     color: st.color,
                     transform: st.transform,
                     shadow: st.boxShadow,
                     border: st.borderColor,
+                    filter: st.filter,
                     opacity: st.opacity,
                     text: el.children.length === 0 ? (el.textContent || '').slice(0, 40) : '',
                     val: (el.value || '').slice(0, 40)
                 });
             }
+            const target = document.querySelector(\(jsString(selector)));
+            let targetPseudo = null;
+            if (target) {
+                const pb = window.getComputedStyle(target, '::before');
+                const pa = window.getComputedStyle(target, '::after');
+                targetPseudo = {
+                    bBg: pb.backgroundColor, bPos: pb.backgroundPosition, bOp: pb.opacity, bTr: pb.transform, bFil: pb.filter, bSh: pb.boxShadow,
+                    aBg: pa.backgroundColor, aPos: pa.backgroundPosition, aOp: pa.opacity, aTr: pa.transform, aFil: pa.filter, aSh: pa.boxShadow
+                };
+            }
             window.__a123BeforeSnap = snap;
+            window.__a123BeforePseudo = targetPseudo;
             return true;
         })();
         """
         _ = try await evaluateJavaScriptWithTimeout(beforeJS, timeoutSeconds: 20.0, context: "explore.probeBefore")
 
         switch type {
-        case "chart_tooltip", "tooltip", "menu", "hover_card":
+        case "chart_tooltip", "tooltip", "menu", "hover_card", "hover_button":
             await setHover(selector: selector)
             if type == "chart_tooltip" {
                 _ = try? await dispatchMouseEvents(selector: selector, isClick: false)
             }
-            try? await Task.sleep(nanoseconds: 200_000_000)
+            try? await Task.sleep(nanoseconds: 120_000_000)
+            // Deterministically advance any active CSS transitions/animations (e.g. background-position 1s ease)
+            // so computed styles reflect the hovered state even in headless/background test contexts.
+            let advanceHoverJS = """
+            (function() {
+                if (document.documentElement) { void document.documentElement.offsetHeight; }
+                try {
+                    for (const a of document.getAnimations({ subtree: true })) {
+                        if (a.playState === 'running' || a.playState === 'paused') {
+                            const t = a.effect && a.effect.getComputedTiming ? a.effect.getComputedTiming() : null;
+                            const dur = (t && typeof t.endTime === 'number' && Number.isFinite(t.endTime)) ? t.endTime : 300;
+                            const targetTime = Math.min(dur, Math.max(250, dur * 0.5));
+                            if (typeof a.currentTime !== 'number' || a.currentTime < targetTime) {
+                                a.currentTime = targetTime;
+                            }
+                        }
+                    }
+                } catch (_) {}
+                return true;
+            })();
+            """
+            _ = try? await evaluateJavaScriptWithTimeout(advanceHoverJS, timeoutSeconds: 5.0, context: "explore.advanceHover")
             if type == "menu" {
                 _ = try? await dispatchMouseEvents(selector: selector, isClick: true)
                 try? await Task.sleep(nanoseconds: 180_000_000)
@@ -802,10 +985,13 @@ extension WebDemoEngine {
             \(VirtualClockScript.uniqueSelectorHelperJS)
 
             const before = window.__a123BeforeSnap || new Map();
+            const beforePseudo = window.__a123BeforePseudo || null;
+            const targetEl = document.querySelector(\(jsString(selector)));
             const vpArea = Math.max(window.innerWidth * window.innerHeight, 1);
             let bestEl = null;
             let bestArea = 0;
             let changeKinds = new Set();
+            let colorChanged = false;
 
             for (const el of document.querySelectorAll('*')) {
                 if (el.tagName === 'HTML' || el.tagName === 'BODY' || el.tagName === 'SCRIPT' || el.tagName === 'STYLE') continue;
@@ -818,21 +1004,31 @@ extension WebDemoEngine {
                     changed = true;
                     changeKinds.add('appeared');
                 } else if (prev) {
+                    const isColorDiff = vis && (
+                        st.backgroundColor !== prev.bg
+                        || st.color !== prev.color
+                        || st.borderColor !== prev.border
+                        || st.backgroundImage !== prev.bgImg
+                    );
+                    const isHoverVisualDiff = vis && (
+                        st.backgroundPosition !== prev.bgPos
+                        || st.transform !== prev.transform
+                        || st.boxShadow !== prev.shadow
+                        || st.filter !== prev.filter
+                        || st.opacity !== prev.opacity
+                    );
+                    if (isColorDiff && targetEl && (el === targetEl || targetEl.contains(el))) {
+                        colorChanged = true;
+                    }
                     if (!prev.vis && vis) {
                         changed = true;
                         changeKinds.add('revealed');
                     } else if (vis && (Math.abs(r.height - prev.h) > 12 || Math.abs(r.width - prev.w) > 12)) {
                         changed = true;
                         changeKinds.add('resized');
-                    } else if (vis && (
-                        st.backgroundColor !== prev.bg
-                        || st.color !== prev.color
-                        || st.transform !== prev.transform
-                        || st.boxShadow !== prev.shadow
-                        || st.borderColor !== prev.border
-                    )) {
+                    } else if (isColorDiff || isHoverVisualDiff) {
                         changed = true;
-                        changeKinds.add('styled');
+                        changeKinds.add(st.backgroundPosition !== prev.bgPos ? 'background_position' : 'styled');
                     } else if (vis && (el.value || '').slice(0, 40) !== prev.val) {
                         changed = true;
                         changeKinds.add('value_updated');
@@ -849,6 +1045,45 @@ extension WebDemoEngine {
                         bestEl = el;
                     }
                 }
+            }
+
+            if (targetEl && beforePseudo) {
+                const pb = window.getComputedStyle(targetEl, '::before');
+                const pa = window.getComputedStyle(targetEl, '::after');
+                const pseudoDiff = (
+                    pb.backgroundColor !== beforePseudo.bBg || pb.backgroundPosition !== beforePseudo.bPos ||
+                    pb.opacity !== beforePseudo.bOp || pb.transform !== beforePseudo.bTr ||
+                    pb.filter !== beforePseudo.bFil || pb.boxShadow !== beforePseudo.bSh ||
+                    pa.backgroundColor !== beforePseudo.aBg || pa.backgroundPosition !== beforePseudo.aPos ||
+                    pa.opacity !== beforePseudo.aOp || pa.transform !== beforePseudo.aTr ||
+                    pa.filter !== beforePseudo.aFil || pa.boxShadow !== beforePseudo.aSh
+                );
+                if (pseudoDiff) {
+                    const tr = targetEl.getBoundingClientRect();
+                    const area = Math.min(tr.width * tr.height, vpArea);
+                    if (area / vpArea < 0.92 && area > bestArea) {
+                        bestArea = area;
+                        bestEl = targetEl;
+                    }
+                    changeKinds.add('styled');
+                    if (pb.backgroundColor !== beforePseudo.bBg || pa.backgroundColor !== beforePseudo.aBg) {
+                        colorChanged = true;
+                    }
+                }
+            }
+
+            // For hover_button, require an actual color change (background-color, color, border-color, or background-image)
+            if (\(jsString(type)) === 'hover_button') {
+                if (!colorChanged) {
+                    bestArea = 0;
+                    bestEl = null;
+                } else if (targetEl) {
+                    const tr = targetEl.getBoundingClientRect();
+                    bestEl = targetEl;
+                    bestArea = Math.max(bestArea, Math.min(tr.width * tr.height, vpArea));
+                }
+            } else if (\(jsString(type)) === 'hover_card' && targetEl && bestArea > 0) {
+                bestEl = targetEl;
             }
 
             let tooltipText = null;
@@ -902,6 +1137,7 @@ extension WebDemoEngine {
             }
 
             window.__a123BeforeSnap = null;
+            window.__a123BeforePseudo = null;
             return JSON.stringify({
                 ratio: Math.min(bestArea / vpArea, 1.0),
                 resultSelector: bestEl ? (uniqueSel(bestEl) || null) : null,
@@ -947,7 +1183,14 @@ extension WebDemoEngine {
                 await pressKey(key: "Escape", selector: stillOpen2.first?.selector)
                 try? await Task.sleep(nanoseconds: 240_000_000)
             }
-        } else if type == "chart_tooltip" || type == "tooltip" || type == "menu" || type == "hover_card" {
+            var waitCount = 0
+            while waitCount < 8 {
+                let backdropActive = await hasVisibleOrTransitioningModalBackdrop()
+                if !backdropActive { break }
+                try? await Task.sleep(nanoseconds: 100_000_000)
+                waitCount += 1
+            }
+        } else if type == "chart_tooltip" || type == "tooltip" || type == "menu" || type == "hover_card" || type == "hover_button" {
             await setHover(selector: nil)
         }
 
@@ -961,6 +1204,7 @@ extension WebDemoEngine {
         case "accordion": typeBonus = 24
         case "menu": typeBonus = 22
         case "hover_card": typeBonus = 21
+        case "hover_button": typeBonus = 20
         case "tooltip": typeBonus = 20
         case "form_input", "search": typeBonus = 18
         case "select": typeBonus = 16
@@ -990,7 +1234,8 @@ extension WebDemoEngine {
             closeSelector: diff.closeSelector,
             groupKey: groupKey,
             tooltipText: diff.tooltipText,
-            sectionHeading: sectionHeading
+            sectionHeading: sectionHeading,
+            elementY: elementY
         )
     }
 }

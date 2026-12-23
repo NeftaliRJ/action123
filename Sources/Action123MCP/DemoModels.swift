@@ -75,6 +75,7 @@ public struct ExploredInteraction: Codable, Sendable {
     public let groupKey: String?
     public let tooltipText: String?
     public let sectionHeading: String?
+    public let elementY: Double?
 
     enum CodingKeys: String, CodingKey {
         case pageUrl = "page_url"
@@ -91,6 +92,7 @@ public struct ExploredInteraction: Codable, Sendable {
         case groupKey = "group_key"
         case tooltipText = "tooltip_text"
         case sectionHeading = "section_heading"
+        case elementY = "element_y"
     }
 
     public init(
@@ -107,7 +109,8 @@ public struct ExploredInteraction: Codable, Sendable {
         closeSelector: String? = nil,
         groupKey: String? = nil,
         tooltipText: String? = nil,
-        sectionHeading: String? = nil
+        sectionHeading: String? = nil,
+        elementY: Double? = nil
     ) {
         self.pageUrl = pageUrl
         self.selector = selector
@@ -123,6 +126,7 @@ public struct ExploredInteraction: Codable, Sendable {
         self.groupKey = groupKey
         self.tooltipText = tooltipText
         self.sectionHeading = sectionHeading
+        self.elementY = elementY
     }
 }
 
@@ -397,6 +401,7 @@ public struct DemoStoryboard: Codable, Sendable {
     public var outroCard: TitleCardSpec?
     public var validationWarnings: [String]?
     public var captionsEnabled: Bool?
+    public var demoStyle: String?
 
     public init(
         title: String,
@@ -407,7 +412,8 @@ public struct DemoStoryboard: Codable, Sendable {
         introCard: TitleCardSpec? = nil,
         outroCard: TitleCardSpec? = nil,
         validationWarnings: [String]? = nil,
-        captionsEnabled: Bool? = nil
+        captionsEnabled: Bool? = nil,
+        demoStyle: String? = nil
     ) {
         self.title = title
         self.url = url
@@ -418,5 +424,6 @@ public struct DemoStoryboard: Codable, Sendable {
         self.outroCard = outroCard
         self.validationWarnings = validationWarnings
         self.captionsEnabled = captionsEnabled
+        self.demoStyle = demoStyle
     }
 }

@@ -307,11 +307,12 @@ public enum VirtualClockScript {
 
         // Real CSS :hover cloner into .a123-hover
         let hoveredEl = null;
-        let hoverCloned = false;
+        let lastClonedSheetCount = -1;
 
         function cloneHoverRules() {
-            if (hoverCloned) return;
-            hoverCloned = true;
+            const sheets = Array.from(document.styleSheets || []);
+            if (lastClonedSheetCount === sheets.length && document.getElementById('action123-hover-clone')) return;
+            lastClonedSheetCount = sheets.length;
             const cloned = [];
             function processRules(rules) {
                 for (const rule of rules) {
@@ -327,7 +328,7 @@ public enum VirtualClockScript {
                     }
                 }
             }
-            for (const sheet of Array.from(document.styleSheets || [])) {
+            for (const sheet of sheets) {
                 try {
                     if (sheet.cssRules) processRules(sheet.cssRules);
                 } catch (_) {}

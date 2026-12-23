@@ -959,7 +959,7 @@ import Testing
         pagesVisited: 5,
         discardedPages: [],
         pages: [
-            ExploredPage(url: root, title: "Sensor", pageType: "landing_page", headings: ["Periodismo de datos"], overlays: [], interactions: [homeModal, homeHover], language: "es", metaDescription: "Plataforma de periodismo de datos para detectar riesgos en compras públicas de Coahuila."),
+            ExploredPage(url: root, title: "Sensor", pageType: "landing_page", headings: ["Periodismo de datos"], overlays: [], interactions: [homeModal, homeHover], language: "es", metaDescription: "Periodismo de datos para detectar riesgos en compras públicas."),
             ExploredPage(url: stats, title: "Estadísticas | Sensor", pageType: "dashboard", headings: ["Estadísticas"], overlays: [], interactions: [donut, bar], language: "es", navLinkSelector: "a[href='/stadistics']", navLinkFromUrl: root, navLinkLabel: "Estadísticas"),
             ExploredPage(url: news, title: "Noticias | Sensor", pageType: "landing_page", headings: ["Noticias"], overlays: [], interactions: [], language: "es", navLinkSelector: "a[href='/news']", navLinkFromUrl: root, navLinkLabel: "Noticias", contentCardSelectors: [".news-1", ".news-2"]),
             ExploredPage(url: about, title: "Quiénes somos | Sensor", pageType: "landing_page", headings: ["Quiénes somos"], overlays: [], interactions: [], language: "es", navLinkSelector: "a[href='/about-us']", navLinkFromUrl: root, navLinkLabel: "Quiénes somos", contentCardSelectors: [".team-1"]),
@@ -983,7 +983,7 @@ import Testing
     #expect(steps.contains(where: { $0.selector == "a[href='/about-us']" }))
     #expect(!steps.contains(where: { $0.selector == "a[href='/contratos']" }))
 
-    // Exact portfolio timings: cursor 0.5s; hold 0.65s (0.9s on charts); modal close 0.55s
+    // Exact portfolio timings: cursor 0.5s; hold 0.65s (0.9s on charts); modal close hold 0.55s; hover_card without zoom
     let donutStep = steps.first(where: { $0.selector == donut.selector })
     let barStep = steps.first(where: { $0.selector == bar.selector })
     let hoverStep = steps.first(where: { $0.selector == homeHover.selector })
@@ -993,10 +993,322 @@ import Testing
     #expect(barStep?.hold == 0.9)
     #expect(hoverStep?.cursorMoveDuration == 0.5)
     #expect(hoverStep?.hold == 0.65)
-    #expect(modalCloseStep?.duration == 0.55)
+    #expect(hoverStep?.zoomScale == 1.0)
+    #expect(hoverStep?.focusSelector == nil)
+    #expect(modalCloseStep?.hold == 0.55)
 
     // Outro carries descriptive project phrase from metaDescription & clean domain
     #expect(story.outroCard?.title == "Sensor")
     #expect(story.outroCard?.cta == "sensor.neftalirj.com")
     #expect(story.outroCard?.subtitle?.contains("compras públicas") == true)
+}
+
+// Portfolio Fixes #1-#6 & #8: modal close hold 0.55, up to 2 modals, isFormOnlyPage visited with max 1 distinct field,
+// 5 hover_cards without zoom, portada hover_button, long-page consecutive scrolls (no warning), orientative 30-50s duration
+@Test func portfolioVisitsFormOnlyPagesAllowsTwoModalsFiveHoverCardsHeroButtonsAndLongPageScrolls() {
+    let root = "https://secorse.com.mx/"
+    let lineas = "https://secorse.com.mx/lineas-negocio"
+    let resuelve = "https://secorse.com.mx/resuelve-credito"
+    let contacto = "https://secorse.com.mx/contacto"
+
+    let heroBtn = ExploredInteraction(pageUrl: root, selector: "#hero-cta", interactionType: "hover_button", label: "Conoce más", whatChanged: "styled", resultSelector: "#hero-cta", visualChangeSize: 0.04, interestScore: 72, groupKey: "hero_buttons", elementY: 420)
+    let m1 = ExploredInteraction(pageUrl: root, selector: "a[data-bs-target=\"#Modal9001\"]", interactionType: "modal", label: "Certificaciones", whatChanged: "revealed", resultSelector: "#Modal9001", visualChangeSize: 0.35, interestScore: 88, closeSelector: "#Modal9001 .modal-footer button", elementY: 1100)
+    let m2 = ExploredInteraction(pageUrl: root, selector: "a[data-bs-target=\"#Modal27001\"]", interactionType: "modal", label: "Certificaciones", whatChanged: "revealed", resultSelector: "#Modal27001", visualChangeSize: 0.35, interestScore: 87, closeSelector: "#Modal27001 .modal-footer button", elementY: 1100)
+    let m3 = ExploredInteraction(pageUrl: root, selector: "a[data-bs-target=\"#ModalExtra\"]", interactionType: "modal", label: "Extra", whatChanged: "revealed", resultSelector: "#ModalExtra", visualChangeSize: 0.30, interestScore: 80, closeSelector: "#ModalExtra .modal-footer button", elementY: 1200)
+
+    let advCards: [ExploredInteraction] = (1...6).map { i in
+        ExploredInteraction(
+            pageUrl: root,
+            selector: ".advantages-container:nth-of-type(\(i))",
+            interactionType: "hover_card",
+            label: "Línea \(i)",
+            whatChanged: "background_position",
+            resultSelector: ".advantages-container:nth-of-type(\(i))",
+            visualChangeSize: 0.09,
+            interestScore: 76,
+            groupKey: "hover_css:.advantages-container",
+            elementY: 1800
+        )
+    }
+
+    let rootBank = ExploredInteraction(pageUrl: root, selector: "#banco", interactionType: "form_input", label: "Banco", whatChanged: "value_updated", resultSelector: "#banco", visualChangeSize: 0.03, interestScore: 70, fieldKind: "bank", formSelector: "#formRegistrar", elementY: 2600)
+    let rootCredit = ExploredInteraction(pageUrl: root, selector: "#nCredito", interactionType: "form_input", label: "Número de crédito", whatChanged: "value_updated", resultSelector: "#nCredito", visualChangeSize: 0.03, interestScore: 69, fieldKind: "account_number", formSelector: "#formRegistrar", elementY: 2650)
+
+    // Secondary form-only pages with overlapping + distinct fields
+    let resBankDup = ExploredInteraction(pageUrl: resuelve, selector: "#res-banco", interactionType: "form_input", label: "Banco", whatChanged: "value_updated", resultSelector: "#res-banco", visualChangeSize: 0.03, interestScore: 70, fieldKind: "bank", formSelector: "#formResuelve", elementY: 600)
+    let resState = ExploredInteraction(pageUrl: resuelve, selector: "#res-estado", interactionType: "form_input", label: "Estado", whatChanged: "value_updated", resultSelector: "#res-estado", visualChangeSize: 0.03, interestScore: 68, fieldKind: "state", formSelector: "#formResuelve", elementY: 660)
+    let resPhone = ExploredInteraction(pageUrl: resuelve, selector: "#res-tel", interactionType: "form_input", label: "Teléfono", whatChanged: "value_updated", resultSelector: "#res-tel", visualChangeSize: 0.03, interestScore: 67, fieldKind: "phone", formSelector: "#formResuelve", elementY: 720)
+
+    let conEmail = ExploredInteraction(pageUrl: contacto, selector: "#con-email", interactionType: "form_input", label: "Correo", whatChanged: "value_updated", resultSelector: "#con-email", visualChangeSize: 0.03, interestScore: 68, fieldKind: "email", formSelector: "#formContacto", elementY: 600)
+    let conMsg = ExploredInteraction(pageUrl: contacto, selector: "#con-msg", interactionType: "form_input", label: "Mensaje", whatChanged: "value_updated", resultSelector: "#con-msg", visualChangeSize: 0.03, interestScore: 66, fieldKind: "message", formSelector: "#formContacto", elementY: 660)
+
+    let rootInteractions = [heroBtn, m1, m2, m3] + advCards + [rootBank, rootCredit]
+    let report = WebExplorationReport(
+        rootUrl: root,
+        pagesVisited: 4,
+        discardedPages: [],
+        pages: [
+            ExploredPage(
+                url: root,
+                title: "Administradora y recuperadora de cartera de créditos líder en México | Secorse",
+                pageType: "landing_page",
+                headings: ["NOSOTROS", "CERTIFICACIONES", "LÍNEAS DE NEGOCIO"],
+                overlays: [],
+                interactions: rootInteractions,
+                language: "es",
+                scrollHeight: 3400,
+                heroHeading: "",
+                metaDescription: "SECORSE, es un administrador y recuperador de créditos líder en México que ofrece servicios de administración de activos crediticios e inmobiliarios."
+            ),
+            ExploredPage(
+                url: lineas,
+                title: "Líneas de negocio | Secorse",
+                pageType: "landing_page",
+                headings: ["Líneas de negocio"],
+                overlays: [],
+                interactions: [],
+                language: "es",
+                navLinkSelector: "a[href='https://secorse.com.mx/lineas-negocio']",
+                navLinkFromUrl: root,
+                navLinkLabel: "LÍNEAS DE NEGOCIO",
+                scrollHeight: 6200
+            ),
+            ExploredPage(
+                url: resuelve,
+                title: "Resuelve tu crédito | Secorse",
+                pageType: "landing_page",
+                headings: ["Resuelve tu crédito"],
+                overlays: [],
+                interactions: [resBankDup, resState, resPhone],
+                language: "es",
+                navLinkSelector: "a[href='https://secorse.com.mx/resuelve-credito']",
+                navLinkFromUrl: root,
+                navLinkLabel: "RESUELVE TU CRÉDITO",
+                isFormOnlyPage: true,
+                scrollHeight: 2400
+            ),
+            ExploredPage(
+                url: contacto,
+                title: "Contacto | Secorse",
+                pageType: "landing_page",
+                headings: ["Contacto"],
+                overlays: [],
+                interactions: [conEmail, conMsg],
+                language: "es",
+                navLinkSelector: "a[href='https://secorse.com.mx/contacto']",
+                navLinkFromUrl: root,
+                navLinkLabel: "CONTACTO",
+                isFormOnlyPage: true,
+                scrollHeight: 2200
+            )
+        ],
+        topInteractions: rootInteractions + [resBankDup, resState, conEmail],
+        language: "es"
+    )
+
+    let story = ProductStoryDirector.buildPortfolio(from: report)
+    let allSteps = story.scenes.flatMap(\.steps)
+
+    // Req 1: Modal close steps use hold 0.55
+    let closeSteps = allSteps.filter { ($0.selector ?? "").contains(".modal-footer button") }
+    #expect(closeSteps.count == 2)
+    #expect(closeSteps.allSatisfy { $0.hold == 0.55 })
+
+    // Req 2: ALL 4 pages visited, including both isFormOnlyPage pages, each with at most 1 distinct field (never repeating bank!)
+    #expect(allSteps.contains(where: { $0.selector == "a[href='https://secorse.com.mx/lineas-negocio']" }))
+    #expect(allSteps.contains(where: { $0.selector == "a[href='https://secorse.com.mx/resuelve-credito']" }))
+    #expect(allSteps.contains(where: { $0.selector == "a[href='https://secorse.com.mx/contacto']" }))
+    let resuelveScene = story.scenes.first(where: { $0.steps.contains(where: { $0.selector == "a[href='https://secorse.com.mx/resuelve-credito']" }) })
+    let resuelveTypeSteps = resuelveScene?.steps.filter { $0.action == .typeText } ?? []
+    #expect(resuelveTypeSteps.count == 1)
+    #expect(resuelveTypeSteps.first?.selector != "#res-banco") // bank was already used on root
+    let contactoScene = story.scenes.first(where: { $0.steps.contains(where: { $0.selector == "a[href='https://secorse.com.mx/contacto']" }) })
+    let contactoTypeSteps = contactoScene?.steps.filter { $0.action == .typeText } ?? []
+    #expect(contactoTypeSteps.count == 1)
+
+    // Req 3: Exactly 2 modals shown (3rd modal excluded)
+    let modalOpenSteps = allSteps.filter { ($0.selector ?? "").contains("data-bs-target=\"#Modal") }
+    #expect(modalOpenSteps.count == 2)
+    #expect(!allSteps.contains(where: { $0.selector == "a[data-bs-target=\"#ModalExtra\"]" }))
+
+    // Req 4: Long page (lineas-negocio, 6200px) uses consecutive scroll_to steps (~1700px each, 1.1s, max 4) with ZERO consecutive-scroll warnings
+    let lineasScene = story.scenes.first(where: { $0.steps.contains(where: { $0.selector == "a[href='https://secorse.com.mx/lineas-negocio']" }) })
+    let lineasScrolls = lineasScene?.steps.filter { $0.action == .scrollTo } ?? []
+    #expect(lineasScrolls.count >= 2 && lineasScrolls.count <= 4)
+    #expect(lineasScrolls.allSatisfy { $0.duration == 1.1 })
+    #expect((lineasScrolls.last?.scrollY ?? 0) >= 5200) // reached end (6200 - 900 = 5300)
+    #expect(!(story.validationWarnings ?? []).contains(where: { $0.contains("consecutive scroll_to") }))
+
+    // Req 5: Exactly 5 hover_card steps from .advantages-container group, NO zoom, hold 0.65
+    let advSteps = allSteps.filter { ($0.selector ?? "").hasPrefix(".advantages-container") }
+    #expect(advSteps.count == 5)
+    #expect(advSteps.allSatisfy { $0.action == .hover && $0.zoomScale == 1.0 && $0.focusSelector == nil && $0.hold == 0.65 })
+
+    // Req 6: Portada primary button hover included, NO zoom, hold 0.65
+    let heroBtnStep = allSteps.first(where: { $0.selector == "#hero-cta" })
+    #expect(heroBtnStep?.action == .hover)
+    #expect(heroBtnStep?.zoomScale == 1.0)
+    #expect(heroBtnStep?.hold == 0.65)
+
+    // Req 7: Outro phrase <= 80 chars, doesn't repeat "Secorse" (rejected long metaDescription with SECORSE, picked clean <title> part!)
+    let phrase = story.outroCard?.subtitle ?? ""
+    #expect(phrase.count <= 80)
+    #expect(!phrase.lowercased().contains("secorse"))
+    #expect(phrase == "Administradora y recuperadora de cartera de créditos líder en México")
+
+    // Req 8: Orientative duration in 30–50s range
+    let est = ProductStoryDirector.estimatedRealDuration(scenes: story.scenes, extraDuration: story.outroCard?.duration ?? 0)
+    #expect(est >= 30.0 && est <= 52.0)
+}
+
+// Portfolio Fix #7: buildProjectPhrase <= 80 chars, never cuts mid-phrase, never repeats brand, never uses menu names,
+// uses capability fallbacks, and returns product_description verbatim when provided
+@Test func buildProjectPhraseEnforcesMax80NoBrandNoMenuFallbackAndVerbatimOverride() {
+    let url = "https://acme.mx/"
+    let formItem = ExploredInteraction(pageUrl: url, selector: "#email", interactionType: "form_input", label: "Correo", whatChanged: "value_updated", visualChangeSize: 0.03, interestScore: 60, fieldKind: "email")
+    let chartItem = ExploredInteraction(pageUrl: url, selector: ".recharts-sector", interactionType: "chart_tooltip", label: "Contratos", whatChanged: "tooltip", visualChangeSize: 0.25, interestScore: 90)
+
+    let formPage = ExploredPage(
+        url: url,
+        title: "Acme",
+        pageType: "landing_page",
+        headings: ["Inicio"],
+        overlays: [],
+        interactions: [formItem],
+        language: "es",
+        navLinkLabel: "Inicio",
+        heroHeading: "Líneas de negocio", // menu name -> must be rejected!
+        metaDescription: "Acme ofrece una plataforma demasiado larga que repite el nombre de la marca y supera ampliamente el límite de ochenta caracteres permitidos."
+    )
+    let formNavPage = ExploredPage(url: "https://acme.mx/lineas", title: "Líneas de negocio", pageType: "landing_page", headings: ["Líneas de negocio"], overlays: [], interactions: [], language: "es", navLinkLabel: "Líneas de negocio")
+    let formReport = WebExplorationReport(rootUrl: url, pagesVisited: 2, discardedPages: [], pages: [formPage, formNavPage], topInteractions: [formItem], language: "es")
+
+    // 1. Verbatim product_description override (not re-cased or truncated)
+    let verbatim = ProductStoryDirector.buildProjectPhrase(
+        from: formReport,
+        eligiblePages: formReport.pages,
+        brandName: "Acme",
+        productDescription: "Mi Descripción Exacta — sin cambios",
+        isSpanish: true
+    )
+    #expect(verbatim == "Mi Descripción Exacta — sin cambios")
+
+    // 2. Rejects brand-repeating meta & menu-name heroHeading -> capability fallback for corporate + forms
+    let fallbackForm = ProductStoryDirector.buildProjectPhrase(
+        from: formReport,
+        eligiblePages: formReport.pages,
+        brandName: "Acme",
+        productDescription: nil,
+        isSpanish: true
+    )
+    #expect(fallbackForm == "Sitio corporativo con servicios y formularios en línea")
+    #expect(fallbackForm.count <= 80)
+    #expect(!fallbackForm.lowercased().contains("acme"))
+
+    // 3. Capability fallback for charts when no valid meta/title/hero exists
+    let chartPage = ExploredPage(
+        url: url,
+        title: "Sensor",
+        pageType: "dashboard",
+        headings: ["Estadísticas"],
+        overlays: [],
+        interactions: [chartItem],
+        language: "es",
+        heroHeading: "Estadísticas", // menu name -> rejected
+        metaDescription: "Esta descripción no tiene punto y es deliberadamente demasiado extensa para caber dentro de los ochenta caracteres sin cortarla a la mitad"
+    )
+    let chartReport = WebExplorationReport(rootUrl: url, pagesVisited: 1, discardedPages: [], pages: [chartPage], topInteractions: [chartItem], language: "es")
+    let fallbackChart = ProductStoryDirector.buildProjectPhrase(
+        from: chartReport,
+        eligiblePages: chartReport.pages,
+        brandName: "Sensor",
+        productDescription: nil,
+        isSpanish: true
+    )
+    #expect(fallbackChart == "Plataforma web con gráficas interactivas")
+    #expect(fallbackChart.count <= 80)
+}
+
+// Portfolio Fixes #1, #5 & #6 (Live WebKit fixture):
+// - Detects CSS :hover rules changing background-position/transform/box-shadow/filter/opacity as hover_card (up to 5/group)
+// - Detects portada primary buttons only if hovering changes color
+// - Detects visible/transitioning .modal-backdrop accurately
+@Test @MainActor func webKitExplorerDetectsCssHoverCardsHeroColorButtonsAndBackdropState() async throws {
+    let html = """
+    <!DOCTYPE html>
+    <html lang="es">
+    <head>
+      <meta charset="utf-8">
+      <title>Demo Corporativa | Acme</title>
+      <style>
+        body { margin: 0; font-family: sans-serif; height: 2200px; }
+        .hero { padding: 40px; background: #f5f5f5; }
+        .btn-color { display: inline-block; padding: 14px 24px; background: #1d4ed8; color: #fff; text-decoration: none; border-radius: 6px; }
+        .btn-color:hover { background: #dc2626; color: #fff; }
+        .btn-static { display: inline-block; padding: 14px 24px; background: #334155; color: #fff; text-decoration: none; border-radius: 6px; margin-left: 12px; }
+        .grid { display: flex; gap: 12px; padding: 30px; }
+        .advantages-container {
+          width: 220px; height: 260px;
+          background: linear-gradient(90deg, #1e3a8a, #2563eb, #0ea5e9);
+          background-size: 200% 100%;
+          background-position: left center;
+          transition: background-position 0.6s ease;
+          color: #fff; padding: 16px;
+        }
+        .advantages-container:hover { background-position: right center; }
+        .modal-backdrop { position: fixed; inset: 0; background: #000; opacity: 0; transition: opacity 0.15s linear; pointer-events: none; }
+        .modal-backdrop.show { opacity: 0.5; }
+      </style>
+    </head>
+    <body>
+      <main>
+        <section class="hero">
+          <h1>Soluciones empresariales en línea</h1>
+          <a id="hero-color-btn" class="btn-color" href="#servicios">Solicitar asesoría</a>
+          <a id="hero-static-btn" class="btn-static" href="#info">Sin cambio</a>
+        </section>
+        <section class="grid">
+          <div class="advantages-container"><h3>Servicio 1</h3></div>
+          <div class="advantages-container"><h3>Servicio 2</h3></div>
+          <div class="advantages-container"><h3>Servicio 3</h3></div>
+          <div class="advantages-container"><h3>Servicio 4</h3></div>
+          <div class="advantages-container"><h3>Servicio 5</h3></div>
+        </section>
+      </main>
+    </body>
+    </html>
+    """
+    let tmp = FileManager.default.temporaryDirectory.appendingPathComponent("a123-portfolio-fixture-\(UUID().uuidString).html")
+    try html.write(to: tmp, atomically: true, encoding: .utf8)
+    defer { try? FileManager.default.removeItem(at: tmp) }
+
+    let engine = WebDemoEngine()
+    defer { engine.close() }
+
+    let report = try await engine.exploreWebApp(urlString: tmp.absoluteString, maxPages: 1)
+    let interactions = report.pages.first?.interactions ?? []
+
+    // Req 5: All 5 .advantages-container cards detected as hover_card sharing hover_css groupKey
+    let hoverCards = interactions.filter { $0.interactionType == "hover_card" && ($0.groupKey ?? "").contains("advantages-container") }
+    #expect(hoverCards.count == 5)
+
+    // Req 6: Only the color-changing hero button is detected as hover_button
+    let heroButtons = interactions.filter { $0.interactionType == "hover_button" }
+    #expect(heroButtons.contains(where: { $0.selector == "#hero-color-btn" }))
+    #expect(!heroButtons.contains(where: { $0.selector == "#hero-static-btn" }))
+
+    // Req 1: hasVisibleOrTransitioningModalBackdrop tracks active vs removed backdrop
+    #expect(await engine.hasVisibleOrTransitioningModalBackdrop() == false)
+    _ = try await engine.evaluateJavaScriptWithTimeout(
+        "const b = document.createElement('div'); b.className = 'modal-backdrop fade show'; document.body.appendChild(b); true;",
+        timeoutSeconds: 5.0,
+        context: "test.addBackdrop"
+    )
+    #expect(await engine.hasVisibleOrTransitioningModalBackdrop() == true)
+    _ = try await engine.evaluateJavaScriptWithTimeout(
+        "document.querySelectorAll('.modal-backdrop').forEach(b => b.remove()); true;",
+        timeoutSeconds: 5.0,
+        context: "test.removeBackdrop"
+    )
+    #expect(await engine.hasVisibleOrTransitioningModalBackdrop() == false)
 }

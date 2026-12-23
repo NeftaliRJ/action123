@@ -7,24 +7,28 @@ public enum StoryboardValidator {
         .hover, .click, .typeText, .typeSecret, .selectOption, .pressKey, .drag
     ]
 
-    public static func validate(_ storyboard: DemoStoryboard) -> [String] {
+    public static func validate(_ storyboard: DemoStoryboard, allowConsecutiveScrolls: Bool = false) -> [String] {
         var warnings: [String] = []
         let allSteps = storyboard.scenes.flatMap(\.steps)
         guard !allSteps.isEmpty else {
             return ["Storyboard has no steps."]
         }
 
+        let isPortfolio = allowConsecutiveScrolls || storyboard.demoStyle == "portfolio"
+
         // 1. Check interactive percentage (>= 50%)
         let interactiveCount = allSteps.filter { interactiveActions.contains($0.action) }.count
         let interactiveRatio = Double(interactiveCount) / Double(allSteps.count)
-        if allSteps.count >= 4 && interactiveRatio < 0.5 {
+        if !isPortfolio && allSteps.count >= 4 && interactiveRatio < 0.5 {
             warnings.append(String(format: "Only %.0f%% of steps are interactive (target >= 50%%).", interactiveRatio * 100))
         }
 
-        // 2. Never two scroll_to steps in a row
-        for i in 0..<(allSteps.count - 1) {
-            if allSteps[i].action == .scrollTo && allSteps[i + 1].action == .scrollTo {
-                warnings.append("Two consecutive scroll_to steps detected at index \(i) and \(i + 1).")
+        // 2. Never two scroll_to steps in a row (allowed in portfolio mode for long-page walkthroughs)
+        if !isPortfolio {
+            for i in 0..<(allSteps.count - 1) {
+                if allSteps[i].action == .scrollTo && allSteps[i + 1].action == .scrollTo {
+                    warnings.append("Two consecutive scroll_to steps detected at index \(i) and \(i + 1).")
+                }
             }
         }
 
@@ -448,7 +452,7 @@ public enum ProductStoryDirector {
             var valueArg: String? = nil
 
             switch item.interactionType {
-            case "chart_tooltip", "hover", "tooltip", "menu", "hover_card":
+            case "chart_tooltip", "hover", "tooltip", "menu", "hover_card", "hover_button":
                 stepAction = .hover
             case "form_input", "search":
                 stepAction = .typeText
@@ -656,18 +660,22 @@ public enum ProductStoryDirector {
             productType: rootPage?.pageType ?? "web_app",
             productSummary: hookText,
             scenes: scenes,
-            outroCard: outroCard
+            outroCard: outroCard,
+            demoStyle: "product_story"
         )
         storyboard.validationWarnings = StoryboardValidator.validate(storyboard)
         return storyboard
     }
 
-    /// Builds a fast, comprehensive `"portfolio"` showcase storyboard:
+    /// Builds a fast, comprehensive `"portfolio"` showcase storyboard (orientative 30–50s):
     /// - No captions (`captionsEnabled = false`, empty scene/step captions)
-    /// - Visits ALL content pages (skipping empty-table pages)
-    /// - Prioritizes hovers, charts (donut + bar), modals, and forms
-    /// - Crisp portfolio pacing: cursor 0.5s; hold 0.65s (0.9s on charts for tooltip readability); modal close 0.55s
-    /// - Outro card with a descriptive phrase summarizing the project
+    /// - Visits ALL pages with content (including `isFormOnlyPage`; skipping only empty-table pages)
+    /// - Portada includes color-changing primary button hovers (`hover_button`)
+    /// - Shows up to 5 `hover_card` elements per group without zoom (`hold: 0.65`)
+    /// - Allows up to 2 modals per video with `hold: 0.55` on close
+    /// - Charts (donut + bar) use `hold: 0.9` for tooltip readability
+    /// - Long pages scroll to the end with consecutive `scroll_to` steps (~1700px each, 1.1s, max 4 per page)
+    /// - Outro card carries a clean <=80-char descriptive phrase (never repeating brand or menu names)
     public static func buildPortfolio(
         from exploration: WebExplorationReport,
         productDescription: String? = nil,
@@ -676,10 +684,13 @@ public enum ProductStoryDirector {
         let cursorMove = 0.5
         let standardHold = 0.65
         let chartHold = 0.9
-        let modalCloseDuration = 0.55
+        let modalCloseHold = 0.55
         let zoomDelay = 0.10
         let zoomIn = 0.45
         let zoomOut = 0.40
+        let minPortfolioDuration = 30.0
+        let maxPortfolioDuration = 50.0
+        let outroDuration = 2.4
 
         let rootNorm = normalizeURL(exploration.rootUrl)
         let eligiblePages = exploration.pages.filter { page in
@@ -706,8 +717,9 @@ public enum ProductStoryDirector {
         var visitedPages: Set<String> = [rootNorm]
         var usedSelectors: Set<String> = []
         var usedFormKey: String? = nil
-        var formFieldsUsed = 0
-        var usedFieldKindsInForm: Set<String> = []
+        var primaryFormFieldsUsed = 0
+        var secondaryFormFieldsByPage: [String: Int] = [:]
+        var usedFieldKindsGlobal: Set<String> = []
         var usedFormFieldSignatures: Set<String> = []
         var modalsUsed = 0
         var chartHoversByGroup: [String: Int] = [:]
@@ -726,7 +738,9 @@ public enum ProductStoryDirector {
             let bonus: Double
             switch item.interactionType {
             case "chart_tooltip": bonus = 60
-            case "hover_card", "tooltip", "menu": bonus = 52
+            case "hover_button": bonus = 56
+            case "hover_card": bonus = (item.groupKey?.hasPrefix("hover_css:") == true) ? 58 : 50
+            case "tooltip", "menu": bonus = 48
             case "modal": bonus = 46
             case "form_input", "select": bonus = 40
             case "tab", "accordion": bonus = 30
@@ -757,7 +771,8 @@ public enum ProductStoryDirector {
             let key = "\(pNorm)|\(item.selector)"
             if usedSelectors.contains(key) { return false }
             if shouldSkipInteraction(item, language: lang) { return false }
-            if item.interactionType == "modal" && modalsUsed >= 1 { return false }
+            // Req 3: Allow up to 2 modals per video in portfolio mode
+            if item.interactionType == "modal" && modalsUsed >= 2 { return false }
             if item.interactionType == "chart_tooltip" || item.interactionType == "tooltip" {
                 let cKey = chartGroupKey(for: item)
                 if (chartHoversByGroup[cKey] ?? 0) >= 2 { return false }
@@ -770,12 +785,17 @@ public enum ProductStoryDirector {
                 guard let kind = resolvedRecognizedFieldKind(for: item) else { return false }
                 let fKey = "\(pNorm)|\(item.formSelector ?? "page-form")"
                 let fSig = "\(item.selector.lowercased())|\(VirtualClockScript.sanitizeHumanLabel(item.label, fallback: "").lowercased())"
-                if usedFormFieldSignatures.contains(fSig) || usedFormFieldSignatures.contains(item.selector.lowercased()) {
+                if usedFieldKindsGlobal.contains(kind)
+                    || usedFormFieldSignatures.contains(fSig)
+                    || usedFormFieldSignatures.contains(item.selector.lowercased()) {
                     return false
                 }
                 if let existing = usedFormKey {
-                    if existing != fKey || formFieldsUsed >= 3 || usedFieldKindsInForm.contains(kind) {
-                        return false
+                    if existing == fKey {
+                        if primaryFormFieldsUsed >= 3 { return false }
+                    } else {
+                        // Req 2: If a form was already used elsewhere, allow at most 1 distinct field on this page
+                        if (secondaryFormFieldsByPage[pNorm] ?? 0) >= 1 { return false }
                     }
                 }
             }
@@ -794,9 +814,14 @@ public enum ProductStoryDirector {
                 }
             }
             if isFormControl(item), let kind = resolvedRecognizedFieldKind(for: item) {
-                usedFormKey = "\(pNorm)|\(item.formSelector ?? "page-form")"
-                formFieldsUsed += 1
-                usedFieldKindsInForm.insert(kind)
+                let fKey = "\(pNorm)|\(item.formSelector ?? "page-form")"
+                if usedFormKey == nil || usedFormKey == fKey {
+                    usedFormKey = fKey
+                    primaryFormFieldsUsed += 1
+                } else {
+                    secondaryFormFieldsByPage[pNorm] = (secondaryFormFieldsByPage[pNorm] ?? 0) + 1
+                }
+                usedFieldKindsGlobal.insert(kind)
                 usedFormFieldSignatures.insert("\(item.selector.lowercased())|\(VirtualClockScript.sanitizeHumanLabel(item.label, fallback: "").lowercased())")
                 usedFormFieldSignatures.insert(item.selector.lowercased())
             }
@@ -804,13 +829,14 @@ public enum ProductStoryDirector {
 
         func buildStep(for item: ExploredInteraction, page: ExploredPage) -> [DemoStep] {
             let isChart = item.interactionType == "chart_tooltip"
+            let isNoZoomHover = (item.interactionType == "hover_card" || item.interactionType == "hover_button")
             let hold = isChart ? chartHold : standardHold
             let stepAction: DemoStep.Action
             var textArg: String? = nil
             var valueArg: String? = nil
 
             switch item.interactionType {
-            case "chart_tooltip", "hover", "tooltip", "menu", "hover_card":
+            case "chart_tooltip", "hover", "tooltip", "menu", "hover_card", "hover_button":
                 stepAction = .hover
             case "form_input", "search":
                 stepAction = .typeText
@@ -824,66 +850,75 @@ public enum ProductStoryDirector {
                 stepAction = .click
             }
 
-            let minDur = cursorMove + zoomDelay + zoomIn + hold + zoomOut
+            // Req 5 & 6: hover_card & hover_button run WITHOUT zoom and with hold 0.65
+            let stepZoomScale = isNoZoomHover ? 1.0 : zoomScale
+            let stepZoomIn = isNoZoomHover ? 0.0 : zoomIn
+            let stepZoomOut = isNoZoomHover ? 0.0 : zoomOut
+            let stepFocusSelector: String? = isNoZoomHover ? nil : item.resultSelector
+            let minDur = cursorMove + zoomDelay + stepZoomIn + hold + stepZoomOut
+
             var steps: [DemoStep] = [
                 DemoStep(
                     action: stepAction,
                     selector: item.selector,
-                    focusSelector: item.resultSelector,
+                    focusSelector: stepFocusSelector,
                     text: textArg,
                     value: valueArg,
                     caption: nil,
                     cursorMoveDuration: cursorMove,
                     zoomDelay: zoomDelay,
-                    zoomInDuration: zoomIn,
-                    zoomOutDuration: zoomOut,
+                    zoomInDuration: stepZoomIn,
+                    zoomOutDuration: stepZoomOut,
                     hold: hold,
-                    zoomScale: zoomScale,
+                    zoomScale: stepZoomScale,
                     duration: (minDur * 20).rounded() / 20
                 )
             ]
 
+            // Req 1: Modal close uses hold 0.55 so modal + backdrop finish fading out
             if item.interactionType == "modal" {
                 if let closeSel = item.closeSelector, !closeSel.isEmpty {
+                    let closeMove = 0.35
+                    let closeDelay = 0.05
+                    let closeTotal = ((closeMove + closeDelay + modalCloseHold) * 20).rounded() / 20
                     steps.append(DemoStep(
                         action: .click,
                         selector: closeSel,
                         caption: nil,
-                        cursorMoveDuration: 0.35,
-                        zoomDelay: 0.05,
+                        cursorMoveDuration: closeMove,
+                        zoomDelay: closeDelay,
                         zoomInDuration: 0.0,
                         zoomOutDuration: 0.0,
-                        hold: 0.15,
+                        hold: modalCloseHold,
                         zoomScale: 1.0,
-                        duration: modalCloseDuration
+                        duration: closeTotal
                     ))
                 } else {
                     steps.append(DemoStep(
                         action: .pressKey,
                         key: "Escape",
                         caption: nil,
-                        duration: modalCloseDuration
+                        hold: modalCloseHold,
+                        duration: modalCloseHold
                     ))
                 }
             }
             return steps
         }
 
-        // Order pages: root first, then ALL content pages (content-rich before form-only)
+        // Order pages: root first, then ALL content pages (content-rich first, then form pages — NEVER discarded!)
         let secondaryPages = eligiblePages
             .filter { normalizeURL($0.url) != rootNorm }
             .sorted { pageContentScore($0) > pageContentScore($1) }
         let orderedPages: [ExploredPage] = (rootPage.map { [$0] } ?? []) + secondaryPages
 
+        // Keep track of each page's unused pool for optional 30s floor enrichment
+        var remainingByPage: [(sceneIdx: Int, page: ExploredPage, pool: [ExploredInteraction])] = []
+
         for page in orderedPages {
             let pNorm = normalizeURL(page.url)
             let isRoot = (pNorm == rootNorm)
             if !isRoot && visitedPages.contains(pNorm) { continue }
-
-            // Skip form-only secondary pages if we already showcased a form elsewhere
-            if !isRoot && page.isFormOnlyPage == true && usedFormKey != nil {
-                continue
-            }
 
             // Collect interactions for this page from both page.interactions and exploration.topInteractions
             var pagePool: [ExploredInteraction] = []
@@ -897,12 +932,24 @@ public enum ProductStoryDirector {
 
             var selectedForPage: [ExploredInteraction] = []
 
-            // 1. Charts first (round-robin across donut + bar geometries, up to 4 chart hovers per page)
+            // 1. Portada primary buttons changing color on :hover (Req 6)
+            if isRoot {
+                let heroBtns = ranked.filter { $0.interactionType == "hover_button" }
+                for item in heroBtns.prefix(2) {
+                    if canUse(item) {
+                        markUsed(item)
+                        selectedForPage.append(item)
+                    }
+                }
+            }
+
+            // 2. Charts (round-robin across donut + bar geometries, up to 4 chart hovers per page)
             let charts = ranked.filter { $0.interactionType == "chart_tooltip" }
             if !charts.isEmpty {
+                var chartAdded = 0
                 var touchedGroups: Set<String> = []
                 var touchedKinds: Set<String> = []
-                for item in charts where selectedForPage.count < 4 {
+                for item in charts where chartAdded < 4 {
                     let gKey = chartGroupKey(for: item)
                     let kind = chartGeometryKind(item)
                     if touchedGroups.contains(gKey) || touchedKinds.contains(kind) { continue }
@@ -911,34 +958,114 @@ public enum ProductStoryDirector {
                         selectedForPage.append(item)
                         touchedGroups.insert(gKey)
                         touchedKinds.insert(kind)
+                        chartAdded += 1
                     }
                 }
-                for item in charts where selectedForPage.count < 4 {
+                for item in charts where chartAdded < 4 {
                     let gKey = chartGroupKey(for: item)
                     if touchedGroups.contains(gKey) { continue }
                     if canUse(item) {
                         markUsed(item)
                         selectedForPage.append(item)
                         touchedGroups.insert(gKey)
+                        chartAdded += 1
                     }
                 }
-                for item in charts where selectedForPage.count < 4 {
+                for item in charts where chartAdded < 4 {
                     if canUse(item) {
                         markUsed(item)
                         selectedForPage.append(item)
+                        chartAdded += 1
                     }
                 }
             }
 
-            // 2. Prioritized hovers, modal (max 1), form (max 3 fields), and tabs/accordions
-            let pageLimit = isRoot ? 4 : 3
-            for item in ranked {
-                if selectedForPage.count >= pageLimit { break }
-                if item.interactionType == "chart_tooltip" { continue }
+            // 3. Modals (Req 3: up to 2 per video)
+            let modals = ranked.filter { $0.interactionType == "modal" }
+            for item in modals {
+                if modalsUsed >= 2 { break }
                 if canUse(item) {
                     markUsed(item)
                     selectedForPage.append(item)
                 }
+            }
+
+            // 4. Hover cards: select best group and show up to 5 per group without zoom (Req 5)
+            let hoverCards = pagePool.filter { $0.interactionType == "hover_card" && canUse($0) }
+            if !hoverCards.isEmpty {
+                var grouped: [String: [ExploredInteraction]] = [:]
+                var groupOrder: [String] = []
+                for hc in hoverCards {
+                    let gKey = (hc.groupKey?.isEmpty == false) ? hc.groupKey! : "default_hover_cards"
+                    if grouped[gKey] == nil { groupOrder.append(gKey) }
+                    grouped[gKey, default: []].append(hc)
+                }
+                let bestGroupKey = groupOrder.max { lhs, rhs in
+                    let lItems = grouped[lhs] ?? []
+                    let rItems = grouped[rhs] ?? []
+                    let lCssBonus = lhs.hasPrefix("hover_css:") ? 500.0 : 0.0
+                    let rCssBonus = rhs.hasPrefix("hover_css:") ? 500.0 : 0.0
+                    let lScore = lCssBonus + Double(min(lItems.count, 5)) * 40.0 + (lItems.first?.interestScore ?? 0)
+                    let rScore = rCssBonus + Double(min(rItems.count, 5)) * 40.0 + (rItems.first?.interestScore ?? 0)
+                    return lScore < rScore
+                }
+                if let bestGroupKey, let groupItems = grouped[bestGroupKey] {
+                    for item in groupItems.prefix(5) {
+                        if canUse(item) {
+                            markUsed(item)
+                            selectedForPage.append(item)
+                        }
+                    }
+                }
+            }
+
+            // 5. Forms (up to 3 distinct fields on first form; max 1 distinct field on subsequent form pages — Req 2)
+            let formLimit = (usedFormKey == nil) ? 3 : 1
+            var formAddedHere = 0
+            for item in ranked where isFormControl(item) {
+                if formAddedHere >= formLimit { break }
+                if canUse(item) {
+                    markUsed(item)
+                    selectedForPage.append(item)
+                    formAddedHere += 1
+                }
+            }
+
+            // 6. Other dynamic controls (tabs, accordions, menus, tooltips) up to 2 per page
+            var otherAdded = 0
+            for item in ranked {
+                if otherAdded >= 2 { break }
+                if ["chart_tooltip", "hover_button", "hover_card", "modal", "form_input", "select"].contains(item.interactionType) {
+                    continue
+                }
+                if canUse(item) {
+                    markUsed(item)
+                    selectedForPage.append(item)
+                    otherAdded += 1
+                }
+            }
+
+            // Sort selected interactions on this page in natural top-to-bottom flow:
+            // hero buttons first, then by elementY when available (keeping hover_card groups contiguous)
+            if selectedForPage.count > 1 {
+                var groupMinY: [String: Double] = [:]
+                for item in selectedForPage where item.interactionType == "hover_card" {
+                    if let gk = item.groupKey, !gk.isEmpty, let y = item.elementY {
+                        groupMinY[gk] = min(groupMinY[gk] ?? y, y)
+                    }
+                }
+                let indexed = selectedForPage.enumerated().map { ($0.offset, $0.element) }
+                selectedForPage = indexed.sorted { a, b in
+                    let aHero = a.1.interactionType == "hover_button"
+                    let bHero = b.1.interactionType == "hover_button"
+                    if aHero != bHero { return aHero }
+                    let ay = (a.1.interactionType == "hover_card" ? groupMinY[a.1.groupKey ?? ""] : nil) ?? a.1.elementY
+                    let by = (b.1.interactionType == "hover_card" ? groupMinY[b.1.groupKey ?? ""] : nil) ?? b.1.elementY
+                    if let ay, let by, abs(ay - by) > 40 {
+                        return ay < by
+                    }
+                    return a.0 < b.0
+                }.map(\.1)
             }
 
             var pageSteps: [DemoStep] = []
@@ -969,38 +1096,127 @@ public enum ProductStoryDirector {
                 pageSteps.append(contentsOf: buildStep(for: item, page: page))
             }
 
-            // For content pages without dynamic interactions, hover their cards or smooth-scroll (fast)
+            // Req 2 & 4: Hover content cards if no dynamic hovers were found, and scroll long pages to the end
+            let scrollHeight = page.scrollHeight ?? 900.0
+            let maxScrollY = max(0.0, scrollHeight - 900.0)
+            let hasHoverInteraction = selectedForPage.contains { $0.interactionType == "hover_card" || $0.interactionType == "chart_tooltip" }
+
             if selectedForPage.isEmpty {
                 let cards = (page.contentCardSelectors ?? []).prefix(2)
-                if !cards.isEmpty {
-                    for cardSel in cards {
-                        pageSteps.append(DemoStep(
-                            action: .hover,
-                            selector: cardSel,
-                            caption: nil,
-                            cursorMoveDuration: cursorMove,
-                            zoomDelay: zoomDelay,
-                            zoomInDuration: zoomIn,
-                            zoomOutDuration: zoomOut,
-                            hold: standardHold,
-                            zoomScale: 1.35,
-                            duration: 2.1
-                        ))
-                    }
-                } else if !isRoot || (page.scrollHeight ?? 0) > 1000 {
-                    let scrollTarget = min(max((page.scrollHeight ?? 1200) * 0.38, 320), 680)
+                for cardSel in cards {
+                    usedSelectors.insert("\(pNorm)|\(cardSel)")
                     pageSteps.append(DemoStep(
-                        action: .scrollTo,
-                        scrollY: scrollTarget,
+                        action: .hover,
+                        selector: cardSel,
                         caption: nil,
-                        duration: 1.4
+                        cursorMoveDuration: cursorMove,
+                        zoomDelay: zoomDelay,
+                        zoomInDuration: 0.0,
+                        zoomOutDuration: 0.0,
+                        hold: standardHold,
+                        zoomScale: 1.0,
+                        duration: 1.25
                     ))
+                }
+                let scrollSteps = buildLongPageScrollSteps(scrollHeight: scrollHeight, startingY: 0, maxSteps: 4)
+                pageSteps.append(contentsOf: scrollSteps)
+            } else {
+                // On secondary/form pages with no hovers yet, hover up to 1 content card if present
+                if !isRoot && !hasHoverInteraction, let firstCard = page.contentCardSelectors?.first, !usedSelectors.contains("\(pNorm)|\(firstCard)") {
+                    usedSelectors.insert("\(pNorm)|\(firstCard)")
+                    pageSteps.append(DemoStep(
+                        action: .hover,
+                        selector: firstCard,
+                        caption: nil,
+                        cursorMoveDuration: cursorMove,
+                        zoomDelay: zoomDelay,
+                        zoomInDuration: 0.0,
+                        zoomOutDuration: 0.0,
+                        hold: standardHold,
+                        zoomScale: 1.0,
+                        duration: 1.25
+                    ))
+                }
+                // Req 4: If page is long and interactions did not already cover the bottom, scroll to the end (max 4 steps)
+                let maxSelectedY = selectedForPage.compactMap(\.elementY).max() ?? 0.0
+                let shouldScrollRemaining = (page.isFormOnlyPage == true && maxScrollY >= 320)
+                    || (maxScrollY >= 1200 && maxSelectedY < maxScrollY - 500)
+                if shouldScrollRemaining {
+                    let startY = maxSelectedY > 400 ? min(maxSelectedY, maxScrollY * 0.6) : 0.0
+                    let scrollSteps = buildLongPageScrollSteps(scrollHeight: scrollHeight, startingY: startY, maxSteps: 4)
+                    pageSteps.append(contentsOf: scrollSteps)
                 }
             }
 
             if !pageSteps.isEmpty {
                 let pageLabel = realNavigationLabel(page, fallbackURL: page.url, isSpanish: isSpanish)
+                let sceneIdx = scenes.count
                 scenes.append(DemoScene(title: pageLabel, caption: "", steps: pageSteps))
+                remainingByPage.append((sceneIdx, page, ranked))
+            }
+        }
+
+        // Req 8: Orientative duration 30–50s
+        // If under 30s, enrich with remaining real interactions or scrolls (never bare waits)
+        if estimatedRealDuration(scenes: scenes, extraDuration: outroDuration) < minPortfolioDuration {
+            for entry in remainingByPage {
+                if estimatedRealDuration(scenes: scenes, extraDuration: outroDuration) >= minPortfolioDuration { break }
+                let pNorm = normalizeURL(entry.page.url)
+                for item in entry.pool where canUse(item) {
+                    if estimatedRealDuration(scenes: scenes, extraDuration: outroDuration) >= minPortfolioDuration { break }
+                    markUsed(item)
+                    scenes[entry.sceneIdx].steps.append(contentsOf: buildStep(for: item, page: entry.page))
+                }
+                if estimatedRealDuration(scenes: scenes, extraDuration: outroDuration) < minPortfolioDuration,
+                   let cards = entry.page.contentCardSelectors {
+                    for cardSel in cards where !usedSelectors.contains("\(pNorm)|\(cardSel)") {
+                        if estimatedRealDuration(scenes: scenes, extraDuration: outroDuration) >= minPortfolioDuration { break }
+                        usedSelectors.insert("\(pNorm)|\(cardSel)")
+                        scenes[entry.sceneIdx].steps.append(DemoStep(
+                            action: .hover,
+                            selector: cardSel,
+                            caption: nil,
+                            cursorMoveDuration: cursorMove,
+                            zoomDelay: zoomDelay,
+                            zoomInDuration: 0.0,
+                            zoomOutDuration: 0.0,
+                            hold: standardHold,
+                            zoomScale: 1.0,
+                            duration: 1.25
+                        ))
+                    }
+                }
+            }
+        }
+
+        // If over 50s, gently trim excess steps while keeping ALL pages, modals, and the primary hover_card group
+        if estimatedRealDuration(scenes: scenes, extraDuration: outroDuration) > maxPortfolioDuration {
+            // Pass A: Trim extra scroll_to steps beyond 2 per scene (keeping final end-of-page scroll)
+            for idx in scenes.indices.reversed() {
+                if estimatedRealDuration(scenes: scenes, extraDuration: outroDuration) <= maxPortfolioDuration { break }
+                let scrollIndices = scenes[idx].steps.indices.filter { scenes[idx].steps[$0].action == .scrollTo }
+                if scrollIndices.count > 2 {
+                    let middleIndices = Array(scrollIndices.dropFirst().dropLast()).reversed()
+                    for sIdx in middleIndices {
+                        if estimatedRealDuration(scenes: scenes, extraDuration: outroDuration) <= maxPortfolioDuration { break }
+                        scenes[idx].steps.remove(at: sIdx)
+                    }
+                }
+            }
+            // Pass B: Trim extra non-navigation, non-modal steps on secondary scenes (keeping >= 2 steps per visited scene)
+            for idx in scenes.indices.reversed() where idx > 1 {
+                if estimatedRealDuration(scenes: scenes, extraDuration: outroDuration) <= maxPortfolioDuration { break }
+                while scenes[idx].steps.count > 2
+                    && estimatedRealDuration(scenes: scenes, extraDuration: outroDuration) > maxPortfolioDuration {
+                    if let removableIdx = scenes[idx].steps.indices.reversed().first(where: { i in
+                        let st = scenes[idx].steps[i]
+                        return i > 0 && st.action != .navigate && st.action != .pressKey && st.focusSelector == nil
+                    }) {
+                        scenes[idx].steps.remove(at: removableIdx)
+                    } else {
+                        break
+                    }
+                }
             }
         }
 
@@ -1008,7 +1224,7 @@ public enum ProductStoryDirector {
             title: brandName,
             subtitle: projectPhrase,
             cta: domainName.isEmpty ? nil : domainName,
-            duration: 2.4
+            duration: outroDuration
         )
 
         var storyboard = DemoStoryboard(
@@ -1018,13 +1234,44 @@ public enum ProductStoryDirector {
             productSummary: projectPhrase,
             scenes: scenes,
             outroCard: outroCard,
-            captionsEnabled: false
+            captionsEnabled: false,
+            demoStyle: "portfolio"
         )
-        storyboard.validationWarnings = StoryboardValidator.validate(storyboard)
+        storyboard.validationWarnings = StoryboardValidator.validate(storyboard, allowConsecutiveScrolls: true)
         return storyboard
     }
 
-    /// Builds a concise, human-readable project description phrase for the portfolio outro card.
+    /// Generates consecutive `scroll_to` steps (~1700px each, 1.1s, max `maxSteps`) to reach the end of a long page.
+    public static func buildLongPageScrollSteps(
+        scrollHeight: Double,
+        startingY: Double = 0.0,
+        viewportHeight: Double = 900.0,
+        stepPixels: Double = 1700.0,
+        stepDuration: Double = 1.1,
+        maxSteps: Int = 4
+    ) -> [DemoStep] {
+        let maxScrollY = max(0.0, scrollHeight - viewportHeight)
+        let clampedStart = min(max(startingY, 0.0), maxScrollY)
+        let remaining = maxScrollY - clampedStart
+        guard remaining >= 320.0, maxSteps > 0 else { return [] }
+
+        let count = min(maxSteps, max(1, Int(ceil(remaining / max(stepPixels, 400.0)))))
+        let increment = remaining / Double(count)
+        return (1...count).map { i in
+            let targetY = (i == count) ? maxScrollY.rounded() : (clampedStart + increment * Double(i)).rounded()
+            return DemoStep(
+                action: .scrollTo,
+                scrollY: targetY,
+                caption: nil,
+                duration: stepDuration
+            )
+        }
+    }
+
+    /// Builds a concise, human-readable project description phrase (<= 80 chars) for the portfolio outro card:
+    /// - If `productDescription` is passed, returns it verbatim (trimmed).
+    /// - Never cuts mid-sentence/mid-phrase, never repeats `brandName`, never uses menu names.
+    /// - Falls back to a capability-based description matching what was detected on the site.
     public static func buildProjectPhrase(
         from exploration: WebExplorationReport,
         eligiblePages: [ExploredPage],
@@ -1033,56 +1280,155 @@ public enum ProductStoryDirector {
         isSpanish: Bool
     ) -> String {
         if let explicit = productDescription?.trimmingCharacters(in: .whitespacesAndNewlines), !explicit.isEmpty {
-            return VirtualClockScript.sentenceCasePreservingAcronyms(explicit)
+            return explicit
         }
         let rootPage = eligiblePages.first ?? exploration.pages.first
 
-        // 1. Prefer <meta name="description"> when present and meaningful
-        if let meta = rootPage?.metaDescription?.trimmingCharacters(in: .whitespacesAndNewlines),
-           meta.count >= 18 {
-            let firstSentence = meta.split(separator: ".").first.map(String.init) ?? meta
-            let clean = VirtualClockScript.sentenceCasePreservingAcronyms(firstSentence)
-            if clean.count >= 14 {
-                return clean.count > 110 ? CaptionOverlay.sanitize(clean, maxWords: 14) : clean
+        // Collect all menu/navigation names so we never emit a menu label as the project description
+        var menuNames: Set<String> = [
+            "inicio", "home", "nosotros", "about", "about us", "quiénes somos", "quienes somos",
+            "servicios", "services", "noticias", "news", "blog", "contacto", "contact", "menú", "menu",
+            "estadísticas", "estadisticas", "líneas de negocio", "lineas de negocio", "resuelve tu crédito",
+            "resuelve tu credito", "productos", "products", "empresa", "portafolio", "portfolio"
+        ]
+        for p in exploration.pages {
+            if let nav = p.navLinkLabel?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(), !nav.isEmpty {
+                menuNames.insert(nav)
             }
         }
 
-        // 2. Prefer descriptive part of <title> (e.g. "Administradora y recuperadora de cartera... | Secorse")
+        let danglingEndings: Set<String> = [
+            "de", "del", "la", "el", "los", "las", "un", "una", "unos", "unas", "y", "e", "o", "u",
+            "en", "con", "sin", "para", "por", "a", "al", "que", "como", "sobre", "entre", "hacia",
+            "the", "a", "an", "and", "or", "of", "for", "with", "in", "on", "to", "at", "by", "from"
+        ]
+
+        func containsBrand(_ text: String) -> Bool {
+            let cleanBrand = brandName.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard cleanBrand.count >= 2 else { return false }
+            let escaped = NSRegularExpression.escapedPattern(for: cleanBrand)
+            return text.range(of: "\\b\(escaped)\\b", options: [.regularExpression, .caseInsensitive]) != nil
+        }
+
+        func isMenuLike(_ text: String) -> Bool {
+            let low = text.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            if menuNames.contains(low) { return true }
+            // Reject multi-item menu lists joined by | or • or commas of menu names
+            let pipeCount = text.filter { $0 == "|" || $0 == "•" || $0 == "·" }.count
+            if pipeCount >= 2 { return true }
+            let commaParts = low.split(separator: ",").map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
+            if commaParts.count >= 2 && commaParts.allSatisfy({ menuNames.contains($0) }) {
+                return true
+            }
+            return false
+        }
+
+        func endsWithDanglingWord(_ text: String) -> Bool {
+            let words = text
+                .trimmingCharacters(in: CharacterSet.punctuationCharacters.union(.whitespacesAndNewlines))
+                .split(whereSeparator: { $0.isWhitespace })
+                .map { $0.lowercased() }
+            guard let last = words.last else { return true }
+            return danglingEndings.contains(last)
+        }
+
+        func stripBrandSegment(_ raw: String) -> String {
+            for sep in [" | ", " — ", " - ", " · "] {
+                if raw.contains(sep) {
+                    let parts = raw.components(separatedBy: sep)
+                        .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+                        .filter { !$0.isEmpty && !containsBrand($0) }
+                    if let best = parts.max(by: { $0.count < $1.count }) {
+                        return best
+                    }
+                }
+            }
+            return raw
+        }
+
+        func acceptCompleteCandidate(_ raw: String?) -> String? {
+            guard let raw else { return nil }
+            let collapsed = raw
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+                .replacingOccurrences(of: "\\s+", with: " ", options: .regularExpression)
+            guard collapsed.count >= 14 else { return nil }
+
+            let withoutBrandSeg = stripBrandSegment(collapsed)
+            let normalized = VirtualClockScript.sentenceCasePreservingAcronyms(withoutBrandSeg)
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+
+            // Try whole string first, then first complete sentence (never cut mid-sentence!)
+            var attempts: [String] = [normalized]
+            let sentences = normalized
+                .components(separatedBy: CharacterSet(charactersIn: ".!?;"))
+                .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+                .filter { $0.count >= 14 }
+            if let firstSent = sentences.first, firstSent != normalized {
+                attempts.append(firstSent)
+            }
+
+            for cand in attempts {
+                let trimmedCand = cand.hasSuffix(".") ? String(cand.dropLast()).trimmingCharacters(in: .whitespacesAndNewlines) : cand
+                guard trimmedCand.count >= 14 && trimmedCand.count <= 80 else { continue }
+                guard !isNumericOnly(trimmedCand) else { continue }
+                guard !containsBrand(trimmedCand) else { continue }
+                guard !isMenuLike(trimmedCand) else { continue }
+                guard !endsWithDanglingWord(trimmedCand) else { continue }
+                return trimmedCand
+            }
+            return nil
+        }
+
+        // 1. <meta name="description"> (only if <= 80 chars complete sentence without repeating brand)
+        if let meta = acceptCompleteCandidate(rootPage?.metaDescription) {
+            return meta
+        }
+
+        // 2. Descriptive part of <title> (e.g. "Administradora y recuperadora de cartera de créditos líder en México")
         if let rawTitle = rootPage?.title {
             for sep in [" | ", " — ", " - ", " · "] {
                 if rawTitle.contains(sep) {
                     let parts = rawTitle.components(separatedBy: sep)
                         .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
-                        .filter { $0.caseInsensitiveCompare(brandName) != .orderedSame && $0.count >= 16 }
-                    if let descPart = parts.max(by: { $0.count < $1.count }) {
-                        let clean = VirtualClockScript.sentenceCasePreservingAcronyms(descPart)
-                        return clean.count > 110 ? CaptionOverlay.sanitize(clean, maxWords: 14) : clean
+                        .filter { !$0.isEmpty && !containsBrand($0) }
+                        .sorted { $0.count > $1.count }
+                    for part in parts {
+                        if let accepted = acceptCompleteCandidate(part) {
+                            return accepted
+                        }
                     }
                 }
             }
         }
 
-        // 3. Prefer visible hero heading if descriptive
-        if let hero = rootPage?.heroHeading?.trimmingCharacters(in: .whitespacesAndNewlines),
-           hero.count >= 14, !isNumericOnly(hero) {
-            return VirtualClockScript.sentenceCasePreservingAcronyms(hero)
+        // 3. Visible hero heading if descriptive, <= 80 chars, and not brand/menu
+        if let hero = acceptCompleteCandidate(rootPage?.heroHeading) {
+            return hero
         }
 
-        // 4. Synthesize from real content page titles (e.g. "Plataforma de estadísticas, noticias y gestión")
-        let sectionNames = eligiblePages
-            .dropFirst()
-            .filter { $0.isFormOnlyPage != true }
-            .map { realNavigationLabel($0, fallbackURL: $0.url, isSpanish: isSpanish).lowercased() }
-            .filter { !$0.isEmpty && $0 != brandName.lowercased() }
-            .prefix(3)
-        if !sectionNames.isEmpty {
-            let joined = sectionNames.joined(separator: ", ")
-            return isSpanish
-                ? "Plataforma web de \(joined)"
-                : "Web platform for \(joined)"
-        }
+        // 4. Fallback derived strictly from detected site capabilities (NEVER menu names or brand repetition)
+        let allInteractions = exploration.topInteractions + eligiblePages.flatMap(\.interactions)
+        let hasCharts = allInteractions.contains { $0.interactionType == "chart_tooltip" }
+        let hasForms = allInteractions.contains { $0.interactionType == "form_input" || $0.interactionType == "select" }
+            || eligiblePages.contains { $0.isFormOnlyPage == true }
 
-        return isSpanish ? "Plataforma digital \(brandName)" : "\(brandName) web platform"
+        if isSpanish {
+            if hasCharts {
+                return "Plataforma web con gráficas interactivas"
+            }
+            if hasForms {
+                return "Sitio corporativo con servicios y formularios en línea"
+            }
+            return "Sitio corporativo con servicios y soluciones en línea"
+        } else {
+            if hasCharts {
+                return "Web platform with interactive charts"
+            }
+            if hasForms {
+                return "Corporate website with services and online forms"
+            }
+            return "Corporate website with services and solutions"
+        }
     }
 
     /// Estimates the actual rendered video duration (matching WebDemoEngine's selector choreography phases).
@@ -1092,8 +1438,13 @@ public enum ProductStoryDirector {
             for step in scene.steps {
                 switch step.action {
                 case .hover, .click, .typeText, .typeSecret, .selectOption, .drag:
+                    let move = step.cursorMoveDuration ?? 0.8
+                    let delay = step.zoomDelay ?? 0.15
+                    let hold = step.hold ?? 0.8
                     let hasZoom = (step.zoomScale ?? 1.0) > 1.001 || (step.focusSelector != nil && !(step.focusSelector ?? "").isEmpty)
-                    let minChoreo = hasZoom ? (0.8 + 0.15 + 0.7 + (step.hold ?? 0.8) + 0.6) : (0.8 + 0.15 + 0.4)
+                    let zIn = hasZoom ? (step.zoomInDuration ?? 0.7) : 0.0
+                    let zOut = hasZoom ? (step.zoomOutDuration ?? 0.6) : 0.0
+                    let minChoreo = hasZoom ? (move + delay + zIn + hold + zOut) : (move + delay + min(hold, step.hold ?? 0.4))
                     total += max(step.duration, minChoreo)
                 default:
                     total += max(step.duration, 0.3)

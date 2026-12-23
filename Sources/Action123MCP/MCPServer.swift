@@ -197,7 +197,7 @@ final class MCPServer: @unchecked Sendable {
         }
         let description = args["product_description"] as? String
         let style = (args["demo_style"] as? String) ?? "product_story"
-        let duration = (args["duration_seconds"] as? Double) ?? (style == "product_story" ? 36.0 : 16.0)
+        let duration = (args["duration_seconds"] as? Double) ?? (style == "portfolio" ? 40.0 : (style == "product_story" ? 36.0 : 16.0))
         let login = parseLogin(args["login"])
         let hideSelectors = parseStringArray(args["hide_selectors"])
         let maxPages = (args["max_pages"] as? Int) ?? (style == "portfolio" ? 8 : 4)
@@ -261,7 +261,7 @@ final class MCPServer: @unchecked Sendable {
         let login = parseLogin(args["login"])
         let description = args["product_description"] as? String
         let demoStyle = (args["demo_style"] as? String) ?? "product_story"
-        let duration = (args["duration_seconds"] as? Double) ?? (demoStyle == "product_story" ? 36.0 : 16.0)
+        let duration = (args["duration_seconds"] as? Double) ?? (demoStyle == "portfolio" ? 40.0 : (demoStyle == "product_story" ? 36.0 : 16.0))
         let style = parseCanvasStyle(args["style"] as? [String: Any], resolution: args["resolution"] as? String)
         let motion: MotionConfig
         if args["motion"] != nil {
