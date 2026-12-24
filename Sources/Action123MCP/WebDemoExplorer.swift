@@ -486,8 +486,10 @@ extension WebDemoEngine {
             const seen = new Set();
             const hoverCardEls = new Set();
 
-            // 1. Gather Recharts elements PER DISTINCT CHART WRAPPER (prioritizing donut + bar variety!)
-            const chartWrappers = Array.from(document.querySelectorAll('.recharts-wrapper, .recharts-responsive-container, svg.recharts-surface'));
+            // 1. Gather Recharts elements PER DISTINCT CHART WRAPPER (donut, bar, AND line charts!)
+            // Sorted strictly top-to-bottom by wrapper vertical position so demos finish one chart before the next.
+            const chartWrappers = Array.from(document.querySelectorAll('.recharts-wrapper, .recharts-responsive-container, svg.recharts-surface'))
+                .sort((a, b) => elementAbsY(a) - elementAbsY(b));
             const seenChartGroups = new Set();
             for (const wrap of chartWrappers) {
                 if (isCaptchaOrIframe(wrap) || !isVis(wrap, 40)) continue;
@@ -495,6 +497,7 @@ extension WebDemoEngine {
                 const gKey = uniqueSel(canonicalWrap) || uniqueSel(wrap);
                 if (!gKey || seenChartGroups.has(gKey)) continue;
                 seenChartGroups.add(gKey);
+                const chartWrapY = elementAbsY(canonicalWrap);
 
                 const rawBarTargets = Array.from(canonicalWrap.querySelectorAll('.recharts-bar-rectangle'))
                     .filter(el => isVis(el, 6))
@@ -502,6 +505,17 @@ extension WebDemoEngine {
                         const r = el.getBoundingClientRect();
                         return { el: el, mag: Math.max(r.height, r.width), area: r.width * r.height };
                     });
+                const rawPieTargets = Array.from(canonicalWrap.querySelectorAll('.recharts-sector, .recharts-pie-sector'))
+                    .filter(el => isVis(el, 6))
+                    .map(el => {
+                        const r = el.getBoundingClientRect();
+                        return { el: el, area: r.width * r.height };
+                    });
+                const rawLineDots = Array.from(canonicalWrap.querySelectorAll('.recharts-line .recharts-line-dot, .recharts-line .recharts-dot, .recharts-line-dots circle, .recharts-active-dot'))
+                    .filter(el => isVis(el, 4));
+                const rawLinePaths = Array.from(canonicalWrap.querySelectorAll('.recharts-line .recharts-line-curve, .recharts-line'))
+                    .filter(el => isVis(el, 12));
+
                 let chartTargets = [];
                 if (rawBarTargets.length > 0) {
                     const maxMag = Math.max(...rawBarTargets.map(b => b.mag), 1);
@@ -510,15 +524,21 @@ extension WebDemoEngine {
                         .sort((a, b) => b.area - a.area);
                     chartTargets = (strongBars.length > 0 ? strongBars : rawBarTargets.sort((a, b) => b.area - a.area))
                         .map(b => b.el);
-                } else {
-                    chartTargets = Array.from(canonicalWrap.querySelectorAll('.recharts-sector, .recharts-pie-sector, .recharts-active-dot'))
-                        .filter(el => isVis(el, 6))
-                        .map(el => {
-                            const r = el.getBoundingClientRect();
-                            return { el: el, area: r.width * r.height };
-                        })
+                } else if (rawPieTargets.length > 0) {
+                    chartTargets = rawPieTargets
                         .sort((a, b) => b.area - a.area)
                         .map(x => x.el);
+                } else if (rawLineDots.length > 0) {
+                    // Pick 2 well-spaced dots along the line series (around 30% and 70%)
+                    if (rawLineDots.length >= 3) {
+                        const i1 = Math.floor(rawLineDots.length * 0.3);
+                        const i2 = Math.floor(rawLineDots.length * 0.7);
+                        chartTargets = [rawLineDots[i1], rawLineDots[i2], ...rawLineDots];
+                    } else {
+                        chartTargets = rawLineDots;
+                    }
+                } else if (rawLinePaths.length > 0) {
+                    chartTargets = rawLinePaths;
                 }
                 let pickedInThisChart = 0;
                 for (const el of chartTargets) {
@@ -539,12 +559,12 @@ extension WebDemoEngine {
                         insideForm: false,
                         formSelector: '',
                         groupKey: gKey,
-                        elementY: elementAbsY(el)
+                        elementY: chartWrapY
                     });
                     pickedInThisChart++;
                     if (pickedInThisChart >= 2) break;
                 }
-                if (seenChartGroups.size >= 5) break;
+                if (seenChartGroups.size >= 6) break;
             }
 
             // 2. CSS :hover rule scanner for hover_card (background-position, transform, box-shadow, filter, opacity)
@@ -625,20 +645,24 @@ extension WebDemoEngine {
             }
 
             // 3. Root page primary buttons for color-changing :hover showcase
+            // Includes <button> and button-styled <a> anywhere on the portada (not only inside <main>/<section>,
+            // so Astro/Tailwind hero containers like <div class="hero-banner"> are covered too).
             if (isRootPage) {
-                const btnQuery = 'main a.btn, main button, section a.btn, section button, a[class*="btn"], button[class*="btn"], a[class*="button"], a[class*="cta"], [role="button"], main a[href], section a[href]';
+                const btnQuery = 'button, [role="button"], a.btn, a[class*="btn"], a[class*="button"], a[class*="cta"], a[href]';
                 const btnCandidates = [];
                 for (const el of document.querySelectorAll(btnQuery)) {
                     if (isCaptchaOrIframe(el)) continue;
                     if (el.closest('nav, header, footer, .modal, [role="dialog"], form')) continue;
                     if (el.hasAttribute('data-bs-toggle') || el.hasAttribute('data-toggle') || el.getAttribute('aria-haspopup') === 'dialog') continue;
                     if (Array.from(hoverCardEls).some(hc => hc === el || hc.contains(el))) continue;
+                    const tag = el.tagName.toLowerCase();
+                    // Prefer the inner <button> when an <a> wraps a <button> (e.g. <a href="/contrats"><button>BUSCAR</button></a>)
+                    if (tag === 'a' && el.querySelector('button')) continue;
                     if (!isVis(el, 20)) continue;
                     const r = el.getBoundingClientRect();
                     if (r.width < 48 || r.height < 24 || r.width > window.innerWidth * 0.7 || r.height > 120) continue;
                     const txt = cleanText(el.innerText || el.getAttribute('aria-label') || '');
                     if (txt.length < 2 || /^[\\d\\s.,$%+-]+$/.test(txt)) continue;
-                    const tag = el.tagName.toLowerCase();
                     const cls = (typeof el.className === 'string' ? el.className : '').toLowerCase();
                     const st = window.getComputedStyle(el);
                     const hasBg = st.backgroundColor && st.backgroundColor !== 'rgba(0, 0, 0, 0)' && st.backgroundColor !== 'transparent';
@@ -654,7 +678,7 @@ extension WebDemoEngine {
                 btnCandidates.sort((a, b) => a.absY - b.absY);
                 let pickedBtns = 0;
                 for (const bc of btnCandidates) {
-                    if (pickedBtns >= 4) break;
+                    if (pickedBtns >= 6) break;
                     const sel = uniqueSel(bc.el);
                     if (!sel || seen.has(sel)) continue;
                     seen.add(sel);

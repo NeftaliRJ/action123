@@ -14,6 +14,7 @@ public enum StoryboardValidator {
             return ["Storyboard has no steps."]
         }
 
+        let captionsDisabled = (storyboard.captionsEnabled == false)
         let isPortfolio = allowConsecutiveScrolls || storyboard.demoStyle == "portfolio"
 
         // 1. Check interactive percentage (>= 50%)
@@ -23,8 +24,8 @@ public enum StoryboardValidator {
             warnings.append(String(format: "Only %.0f%% of steps are interactive (target >= 50%%).", interactiveRatio * 100))
         }
 
-        // 2. Never two scroll_to steps in a row (allowed in portfolio mode for long-page walkthroughs)
-        if !isPortfolio {
+        // 2. Never two scroll_to steps in a row (allowed in portfolio mode or whenever captions are disabled)
+        if !isPortfolio && !captionsDisabled {
             for i in 0..<(allSteps.count - 1) {
                 if allSteps[i].action == .scrollTo && allSteps[i + 1].action == .scrollTo {
                     warnings.append("Two consecutive scroll_to steps detected at index \(i) and \(i + 1).")
@@ -32,10 +33,12 @@ public enum StoryboardValidator {
             }
         }
 
-        // 3. No static wait > 1.5s without caption
-        for (i, step) in allSteps.enumerated() {
-            if step.action == .wait && step.duration > 1.5 && (step.caption ?? "").isEmpty {
-                warnings.append("Static pause > 1.5s without caption at step \(i) (\(step.duration)s).")
+        // 3. No static wait > 1.5s without caption (only when captions are enabled)
+        if !isPortfolio && !captionsDisabled {
+            for (i, step) in allSteps.enumerated() {
+                if step.action == .wait && step.duration > 1.5 && (step.caption ?? "").isEmpty {
+                    warnings.append("Static pause > 1.5s without caption at step \(i) (\(step.duration)s).")
+                }
             }
         }
 
@@ -263,11 +266,13 @@ public enum ProductStoryDirector {
             }
         }
 
-        // Helper: Pick chart hovers round-robin across DISTINCT charts (preferring donut + bar variety first!)
+        // Helper: Pick chart hovers round-robin across DISTINCT charts (preferring donut + bar + line variety first!)
         func chartGeometryKind(_ item: ExploredInteraction) -> String {
             let s = item.selector.lowercased()
             if s.contains("bar") || s.contains("rect") { return "bar" }
-            if s.contains("sector") || s.contains("pie") || s.contains("path") { return "donut" }
+            if s.contains("sector") || s.contains("pie") { return "donut" }
+            if s.contains("line") || s.contains("dot") { return "line" }
+            if s.contains("path") { return "donut" }
             return "other"
         }
 
@@ -647,6 +652,8 @@ public enum ProductStoryDirector {
             }
         }
 
+        // Ensure the last page stays visible on-screen for at least 2.0s before the outro card
+        // (applies to portfolio mode only; removed accidental match in buildStory)
         let outroCard = TitleCardSpec(
             title: brandName,
             subtitle: hookText.isEmpty ? nil : hookText,
@@ -681,6 +688,7 @@ public enum ProductStoryDirector {
         productDescription: String? = nil,
         zoomScale: Double = 1.45
     ) -> DemoStoryboard {
+        let openingWait = 1.2
         let cursorMove = 0.5
         let standardHold = 0.65
         let chartHold = 0.9
@@ -725,12 +733,12 @@ public enum ProductStoryDirector {
         var chartHoversByGroup: [String: Int] = [:]
         var usedTooltipSignatures: Set<String> = []
 
-        // Brief opening beat on the landing screen (0.65s, no caption)
+        // Opening beat on the landing screen (1.2s before first movement, no caption)
         scenes.append(DemoScene(
             title: isSpanish ? "Inicio" : "Opening",
             caption: "",
             steps: [
-                DemoStep(action: .wait, caption: nil, duration: standardHold)
+                DemoStep(action: .wait, caption: nil, duration: openingWait)
             ]
         ))
 
@@ -758,7 +766,9 @@ public enum ProductStoryDirector {
         func chartGeometryKind(_ item: ExploredInteraction) -> String {
             let s = item.selector.lowercased()
             if s.contains("bar") || s.contains("rect") { return "bar" }
-            if s.contains("sector") || s.contains("pie") || s.contains("path") { return "donut" }
+            if s.contains("sector") || s.contains("pie") { return "donut" }
+            if s.contains("line") || s.contains("dot") { return "line" }
+            if s.contains("path") { return "donut" }
             return "other"
         }
 
@@ -943,13 +953,14 @@ public enum ProductStoryDirector {
                 }
             }
 
-            // 2. Charts (round-robin across donut + bar geometries, up to 4 chart hovers per page)
+            // 2. Charts (cover distinct donut + bar + line geometries, up to 6 chart hovers per page,
+            // later sorted strictly top-to-bottom finishing each chart before moving to the next)
             let charts = ranked.filter { $0.interactionType == "chart_tooltip" }
             if !charts.isEmpty {
                 var chartAdded = 0
                 var touchedGroups: Set<String> = []
                 var touchedKinds: Set<String> = []
-                for item in charts where chartAdded < 4 {
+                for item in charts where chartAdded < 6 {
                     let gKey = chartGroupKey(for: item)
                     let kind = chartGeometryKind(item)
                     if touchedGroups.contains(gKey) || touchedKinds.contains(kind) { continue }
@@ -961,7 +972,7 @@ public enum ProductStoryDirector {
                         chartAdded += 1
                     }
                 }
-                for item in charts where chartAdded < 4 {
+                for item in charts where chartAdded < 6 {
                     let gKey = chartGroupKey(for: item)
                     if touchedGroups.contains(gKey) { continue }
                     if canUse(item) {
@@ -971,7 +982,7 @@ public enum ProductStoryDirector {
                         chartAdded += 1
                     }
                 }
-                for item in charts where chartAdded < 4 {
+                for item in charts where chartAdded < 6 {
                     if canUse(item) {
                         markUsed(item)
                         selectedForPage.append(item)
@@ -1046,12 +1057,28 @@ public enum ProductStoryDirector {
             }
 
             // Sort selected interactions on this page in natural top-to-bottom flow:
-            // hero buttons first, then by elementY when available (keeping hover_card groups contiguous)
+            // - Hero buttons first
+            // - Keep chart groups AND hover_card groups strictly contiguous (finish one chart before moving to the next!)
+            // - Order charts and other items strictly top-to-bottom by vertical position
             if selectedForPage.count > 1 {
+                func itemGroupID(_ item: ExploredInteraction) -> String? {
+                    if item.interactionType == "chart_tooltip" {
+                        return "chart:" + chartGroupKey(for: item)
+                    }
+                    if item.interactionType == "hover_card", let gk = item.groupKey, !gk.isEmpty {
+                        return "card:" + gk
+                    }
+                    return nil
+                }
+
                 var groupMinY: [String: Double] = [:]
-                for item in selectedForPage where item.interactionType == "hover_card" {
-                    if let gk = item.groupKey, !gk.isEmpty, let y = item.elementY {
-                        groupMinY[gk] = min(groupMinY[gk] ?? y, y)
+                var groupFirstOrder: [String: Int] = [:]
+                for (idx, item) in selectedForPage.enumerated() {
+                    if let gid = itemGroupID(item) {
+                        if groupFirstOrder[gid] == nil { groupFirstOrder[gid] = idx }
+                        if let y = item.elementY {
+                            groupMinY[gid] = min(groupMinY[gid] ?? y, y)
+                        }
                     }
                 }
                 let indexed = selectedForPage.enumerated().map { ($0.offset, $0.element) }
@@ -1059,10 +1086,25 @@ public enum ProductStoryDirector {
                     let aHero = a.1.interactionType == "hover_button"
                     let bHero = b.1.interactionType == "hover_button"
                     if aHero != bHero { return aHero }
-                    let ay = (a.1.interactionType == "hover_card" ? groupMinY[a.1.groupKey ?? ""] : nil) ?? a.1.elementY
-                    let by = (b.1.interactionType == "hover_card" ? groupMinY[b.1.groupKey ?? ""] : nil) ?? b.1.elementY
-                    if let ay, let by, abs(ay - by) > 40 {
+
+                    let aGid = itemGroupID(a.1)
+                    let bGid = itemGroupID(b.1)
+                    let ay = (aGid.flatMap { groupMinY[$0] }) ?? a.1.elementY
+                    let by = (bGid.flatMap { groupMinY[$0] }) ?? b.1.elementY
+
+                    // Same group stays together in original order
+                    if let aGid, let bGid, aGid == bGid {
+                        return a.0 < b.0
+                    }
+                    // Distinct items/groups with known vertical coordinates go strictly top-to-bottom
+                    if let ay, let by, abs(ay - by) > 10 {
                         return ay < by
+                    }
+                    // Tie-break distinct groups by first-seen group index so charts NEVER interleave
+                    let aOrder = aGid.flatMap { groupFirstOrder[$0] } ?? a.0
+                    let bOrder = bGid.flatMap { groupFirstOrder[$0] } ?? b.0
+                    if aOrder != bOrder {
+                        return aOrder < bOrder
                     }
                     return a.0 < b.0
                 }.map(\.1)
@@ -1220,6 +1262,24 @@ public enum ProductStoryDirector {
             }
         }
 
+        // Ensure the last page stays visible on-screen for at least 2.0s before the outro card
+        if let lastIdx = scenes.indices.last, lastIdx > 0 {
+            let lastSteps = scenes[lastIdx].steps
+            let onPageSteps = lastSteps.enumerated().compactMap { (i, s) -> DemoStep? in
+                if i == 0 && (s.action == .navigate || s.action == .click) { return nil }
+                return s
+            }
+            let onPageDuration = estimatedRealDuration(scenes: [DemoScene(title: "", caption: "", steps: onPageSteps)])
+            if onPageDuration < 2.0 {
+                let needed = ((2.0 - onPageDuration) * 20.0).rounded(.up) / 20.0
+                scenes[lastIdx].steps.append(DemoStep(
+                    action: .wait,
+                    caption: nil,
+                    duration: max(needed, 0.5)
+                ))
+            }
+        }
+
         let outroCard = TitleCardSpec(
             title: brandName,
             subtitle: projectPhrase,
@@ -1346,6 +1406,31 @@ public enum ProductStoryDirector {
             return raw
         }
 
+        let boilerplateDescriptions: [String] = [
+            "astro description",
+            "vite app",
+            "create next app",
+            "generated by create next app",
+            "web site created using create-react-app",
+            "website created using create-react-app",
+            "my site",
+            "welcome to astro",
+            "react app",
+            "vue app",
+            "nuxt app"
+        ]
+
+        func isTemplateBoilerplate(_ text: String) -> Bool {
+            let low = text.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            return boilerplateDescriptions.contains { bp in
+                low == bp || low.contains(bp)
+            }
+        }
+
+        func wordCount(_ text: String) -> Int {
+            text.split(whereSeparator: { $0.isWhitespace }).count
+        }
+
         func acceptCompleteCandidate(_ raw: String?) -> String? {
             guard let raw else { return nil }
             let collapsed = raw
@@ -1370,6 +1455,8 @@ public enum ProductStoryDirector {
             for cand in attempts {
                 let trimmedCand = cand.hasSuffix(".") ? String(cand.dropLast()).trimmingCharacters(in: .whitespacesAndNewlines) : cand
                 guard trimmedCand.count >= 14 && trimmedCand.count <= 80 else { continue }
+                guard wordCount(trimmedCand) >= 4 else { continue }
+                guard !isTemplateBoilerplate(trimmedCand) else { continue }
                 guard !isNumericOnly(trimmedCand) else { continue }
                 guard !containsBrand(trimmedCand) else { continue }
                 guard !isMenuLike(trimmedCand) else { continue }

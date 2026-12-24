@@ -1312,3 +1312,161 @@ import Testing
     )
     #expect(await engine.hasVisibleOrTransitioningModalBackdrop() == false)
 }
+
+// Portfolio Polish #1-#5:
+// - #1: Ignores template boilerplate ("Astro description", "Vite App", "Create Next App", "Web site created using create-react-app", "My site") & <4 words
+// - #2: Portada waits 1.2s before first movement
+// - #3: Charts finish one completely before moving to the next, top-to-bottom, including .recharts-line
+// - #4: Last page stays visible at least 2.0s before outro
+// - #5: No consecutive scroll_to warning whenever captionsEnabled == false
+@Test func portfolioPolishBoilerplateWaitTopDownChartsLineLastPageAndCaptionsDisabledScrolls() {
+    let root = "https://sensor.neftalirj.com/"
+    let stats = "https://sensor.neftalirj.com/stadistics"
+    let about = "https://sensor.neftalirj.com/about-us"
+
+    // #1: Template descriptions & < 4-word phrases are rejected
+    let dummyChart = ExploredInteraction(pageUrl: stats, selector: "#donut .recharts-sector:nth-of-type(1)", interactionType: "chart_tooltip", label: "Procedimientos", whatChanged: "tooltip", resultSelector: "#donut", visualChangeSize: 0.25, interestScore: 86, groupKey: "#donut", tooltipText: "Licitación: 2705", elementY: 320)
+    for badMeta in ["Astro description", "Vite App", "Create Next App", "Web site created using create-react-app", "My site", "Portal de transparencia"] {
+        let p = ExploredPage(url: root, title: "Sensor", pageType: "landing_page", headings: ["Inicio"], overlays: [], interactions: [], language: "es", metaDescription: badMeta)
+        let rep = WebExplorationReport(rootUrl: root, pagesVisited: 1, discardedPages: [], pages: [p], topInteractions: [dummyChart], language: "es")
+        let phrase = ProductStoryDirector.buildProjectPhrase(from: rep, eligiblePages: [p], brandName: "Sensor", productDescription: nil, isSpanish: true)
+        #expect(phrase == "Plataforma web con gráficas interactivas", "Rejected boilerplate/short phrase '\(badMeta)', got '\(phrase)'")
+    }
+
+    // #2, #3, #4: Build portfolio with bar scoring HIGHER than donut, plus line chart at bottom, and short last page
+    let donut1 = ExploredInteraction(pageUrl: stats, selector: "#donut .recharts-sector:nth-of-type(1)", interactionType: "chart_tooltip", label: "Procedimientos", whatChanged: "tooltip", resultSelector: "#donut", visualChangeSize: 0.24, interestScore: 82, groupKey: "#donut", tooltipText: "Licitación 2705", elementY: 300)
+    let donut2 = ExploredInteraction(pageUrl: stats, selector: "#donut .recharts-sector:nth-of-type(2)", interactionType: "chart_tooltip", label: "Procedimientos", whatChanged: "tooltip", resultSelector: "#donut", visualChangeSize: 0.24, interestScore: 81, groupKey: "#donut", tooltipText: "Adjudicación 421", elementY: 300)
+    let bar1 = ExploredInteraction(pageUrl: stats, selector: "#bars .recharts-bar-rectangle:nth-of-type(1)", interactionType: "chart_tooltip", label: "Contratos", whatChanged: "tooltip", resultSelector: "#bars", visualChangeSize: 0.28, interestScore: 95, groupKey: "#bars", tooltipText: "2014 Contratos: 884", elementY: 960)
+    let bar2 = ExploredInteraction(pageUrl: stats, selector: "#bars .recharts-bar-rectangle:nth-of-type(2)", interactionType: "chart_tooltip", label: "Contratos", whatChanged: "tooltip", resultSelector: "#bars", visualChangeSize: 0.28, interestScore: 94, groupKey: "#bars", tooltipText: "2015 Contratos: 720", elementY: 960)
+    let line1 = ExploredInteraction(pageUrl: stats, selector: "#trend .recharts-line .recharts-line-dot:nth-of-type(2)", interactionType: "chart_tooltip", label: "Evolución", whatChanged: "tooltip", resultSelector: "#trend", visualChangeSize: 0.26, interestScore: 88, groupKey: "#trend", tooltipText: "2020: 510", elementY: 1620)
+    let line2 = ExploredInteraction(pageUrl: stats, selector: "#trend .recharts-line .recharts-line-dot:nth-of-type(5)", interactionType: "chart_tooltip", label: "Evolución", whatChanged: "tooltip", resultSelector: "#trend", visualChangeSize: 0.26, interestScore: 87, groupKey: "#trend", tooltipText: "2022: 640", elementY: 1620)
+
+    let statsInteractions = [bar1, bar2, line1, line2, donut1, donut2]
+    let report = WebExplorationReport(
+        rootUrl: root,
+        pagesVisited: 3,
+        discardedPages: [],
+        pages: [
+            ExploredPage(url: root, title: "Sensor", pageType: "landing_page", headings: [], overlays: [], interactions: [], language: "es", metaDescription: "Astro description"),
+            ExploredPage(url: stats, title: "Estadísticas | Sensor", pageType: "dashboard", headings: ["Estadísticas"], overlays: [], interactions: statsInteractions, language: "es", navLinkSelector: "a[href='/stadistics']", navLinkFromUrl: root, navLinkLabel: "Estadísticas", scrollHeight: 2400),
+            ExploredPage(url: about, title: "Quiénes somos | Sensor", pageType: "landing_page", headings: ["Quiénes somos"], overlays: [], interactions: [], language: "es", navLinkSelector: "a[href='/about-us']", navLinkFromUrl: root, navLinkLabel: "Quiénes somos", scrollHeight: 900)
+        ],
+        topInteractions: statsInteractions,
+        language: "es"
+    )
+
+    let story = ProductStoryDirector.buildPortfolio(from: report)
+
+    // #2: Portada opening wait is 1.2s
+    #expect(story.scenes.first?.steps.first?.action == .wait)
+    #expect(story.scenes.first?.steps.first?.duration == 1.2)
+
+    // #3: Charts finish one chart before moving to the next, strictly top-to-bottom (donut -> bar -> line)
+    let statsScene = story.scenes.first(where: { $0.steps.contains(where: { $0.selector == "a[href='/stadistics']" }) })
+    let chartSelectors = (statsScene?.steps ?? []).filter { $0.action == .hover }.compactMap(\.selector)
+    #expect(chartSelectors.count == 6)
+    #expect(chartSelectors[0].hasPrefix("#donut"))
+    #expect(chartSelectors[1].hasPrefix("#donut"))
+    #expect(chartSelectors[2].hasPrefix("#bars"))
+    #expect(chartSelectors[3].hasPrefix("#bars"))
+    #expect(chartSelectors[4].hasPrefix("#trend"))
+    #expect(chartSelectors[5].hasPrefix("#trend"))
+
+    // #4: Last page ("Quiénes somos") stays visible for at least 2.0s after navigation before outro
+    let lastScene = story.scenes.last
+    #expect(lastScene?.title == "Quiénes somos")
+    let onPageLastSteps = Array((lastScene?.steps ?? []).dropFirst())
+    let onPageLastDur = ProductStoryDirector.estimatedRealDuration(scenes: [DemoScene(title: "", caption: "", steps: onPageLastSteps)])
+    #expect(onPageLastDur >= 2.0)
+
+    // #5: Consecutive scroll_to does NOT warn whenever captionsEnabled == false (even without demoStyle="portfolio")
+    let customNoCaptions = DemoStoryboard(
+        title: "Custom",
+        url: root,
+        productType: "landing_page",
+        productSummary: "Summary",
+        scenes: [
+            DemoScene(title: "Scroll", caption: "", steps: [
+                DemoStep(action: .scrollTo, scrollY: 1200, duration: 1.1),
+                DemoStep(action: .scrollTo, scrollY: 2400, duration: 1.1)
+            ])
+        ],
+        captionsEnabled: false,
+        demoStyle: nil
+    )
+    let noCapWarnings = StoryboardValidator.validate(customNoCaptions)
+    #expect(!noCapWarnings.contains(where: { $0.contains("consecutive scroll_to") }))
+}
+
+// Portfolio Polish #2 & #3 (Live WebKit fixture):
+// - Detects Sensor-style <div class="hero-banner"> -> <a><button>BUSCAR</button></a> hover color change
+// - Detects Recharts line chart (.recharts-line / .recharts-line-dot) tooltips
+@Test @MainActor func webKitExplorerDetectsSensorStyleDivHeroButtonAndRechartsLineChart() async throws {
+    let html = """
+    <!DOCTYPE html>
+    <html lang="es">
+    <head>
+      <meta charset="utf-8">
+      <meta name="description" content="Astro description">
+      <title>Sensor</title>
+      <style>
+        body { margin: 0; font-family: sans-serif; }
+        .hero-banner { padding: 48px; background: #fff; }
+        .bg-pink { background-color: #ec4899; color: #fff; padding: 12px 48px; border: none; border-radius: 24px; cursor: pointer; }
+        .bg-pink:hover { background-color: #1d4ed8; }
+        .recharts-wrapper { position: relative; width: 520px; height: 240px; margin: 40px; }
+        .recharts-tooltip-wrapper { position: absolute; top: 10px; left: 20px; background: #111; color: #fff; padding: 6px 10px; visibility: hidden; }
+      </style>
+    </head>
+    <body>
+      <div class="hero-banner">
+        <p>Somos una herramienta de Machine Learning para analizar compras públicas.</p>
+        <a href="/contrats"><button class="bg-pink">BUSCAR</button></a>
+      </div>
+      <div id="line-chart" class="recharts-wrapper">
+        <svg class="recharts-surface" width="520" height="240" viewBox="0 0 520 240">
+          <g class="recharts-layer recharts-line">
+            <path class="recharts-curve recharts-line-curve" d="M 40 180 L 180 120 L 320 90 L 460 50" fill="none" stroke="#2563eb" stroke-width="3"></path>
+            <g class="recharts-layer recharts-line-dots">
+              <circle class="recharts-dot recharts-line-dot" cx="40" cy="180" r="6" fill="#2563eb"></circle>
+              <circle class="recharts-dot recharts-line-dot" cx="180" cy="120" r="6" fill="#2563eb"></circle>
+              <circle class="recharts-dot recharts-line-dot" cx="320" cy="90" r="6" fill="#2563eb"></circle>
+              <circle class="recharts-dot recharts-line-dot" cx="460" cy="50" r="6" fill="#2563eb"></circle>
+            </g>
+          </g>
+        </svg>
+        <div class="recharts-tooltip-wrapper"></div>
+      </div>
+      <script>
+        const tip = document.querySelector('#line-chart .recharts-tooltip-wrapper');
+        const dots = document.querySelectorAll('#line-chart .recharts-line-dot');
+        const labels = ['2020: 120', '2021: 310', '2022: 490', '2023: 740'];
+        dots.forEach((d, idx) => {
+          d.addEventListener('mousemove', () => {
+            tip.textContent = labels[idx];
+            tip.style.visibility = 'visible';
+          });
+        });
+      </script>
+    </body>
+    </html>
+    """
+    let tmp = FileManager.default.temporaryDirectory.appendingPathComponent("a123-sensor-polish-\(UUID().uuidString).html")
+    try html.write(to: tmp, atomically: true, encoding: .utf8)
+    defer { try? FileManager.default.removeItem(at: tmp) }
+
+    let engine = WebDemoEngine()
+    defer { engine.close() }
+
+    let report = try await engine.exploreWebApp(urlString: tmp.absoluteString, maxPages: 1)
+    let interactions = report.pages.first?.interactions ?? []
+
+    // #2: "BUSCAR" button inside <div> -> <a><button> detected as hover_button
+    let heroButtons = interactions.filter { $0.interactionType == "hover_button" }
+    #expect(heroButtons.count >= 1)
+    #expect(heroButtons.contains(where: { $0.selector.contains("button") }))
+
+    // #3: Recharts line chart dots detected as chart_tooltip
+    let lineHovers = interactions.filter { $0.interactionType == "chart_tooltip" && $0.selector.contains("circle") }
+    #expect(lineHovers.count == 2)
+}
