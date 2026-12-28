@@ -2,6 +2,8 @@
 
 **Action123MCP** is a native Swift **Model Context Protocol (MCP)** server (`stdio` JSON-RPC 2.0) that lets AI agents inspect websites or dashboards, handle login via **macOS Keychain secrets** or **persisted browser sessions**, generate timed demo storyboards, and render **4K 60fps Action123 MP4 demo videos**.
 
+[Project page and demo](https://portfolio.neftalirj.com/projects/action123) · [Back to the main README](README.md)
+
 ---
 
 ## Available Tools
@@ -37,20 +39,22 @@
 swift build -c release --product Action123MCP
 ```
 
-Release binary:
+Release binary, relative to the repository root:
 ```text
-/Users/neftali/Documents/projects/personal/action123/.build/release/Action123MCP
+.build/release/Action123MCP
 ```
 
 ---
 
 ## Add to `mcp.json` (Antigravity / Claude / Cursor)
 
+Use the absolute path of your own clone in `command`.
+
 ```json
 {
   "mcpServers": {
     "action123": {
-      "command": "/Users/neftali/Documents/projects/personal/action123/.build/release/Action123MCP",
+      "command": "/absolute/path/to/action123/.build/release/Action123MCP",
       "args": [],
       "env": {
         "ACTION123_OUTPUT_DIR": "~/Movies/Action123"
@@ -82,26 +86,32 @@ You can override defaults globally via `motion` or per-step in `storyboard` (`cu
 
 ## Ready-to-Use Prompts
 
-### 1. Landing Page Demo (4K 60fps)
-> *"Usa `action123` para inspeccionar `https://mi-producto.com`, genera el guion explicando sus beneficios principales y exporta un video demo en 4K 60fps (`16:9`, fondo `Midnight Aurora`)."*
+Replace the example URLs with your own.
 
-### 2. Dashboard con Login usando Secrets (Keychain)
-1. Primero guarda las credenciales en Keychain (el modelo nunca ve ni imprime los valores):
-   > *"Guarda en `manage_demo_secrets` el secret `DASHBOARD_EMAIL` con mi correo y `DASHBOARD_PASSWORD` con mi contraseña."*
-2. Genera el demo autenticado:
-   > *"Usa `action123` para entrar a `https://app.mi-producto.com/dashboard` iniciando sesión en `https://app.mi-producto.com/login` con los secrets `DASHBOARD_EMAIL` y `DASHBOARD_PASSWORD`, recorre las métricas y pestañas principales, y genera el video demo en 4K 60fps."*
+### 1. Landing page demo (4K 60fps)
+> *"Use `action123` to inspect `https://example.com`, write a script that explains its main benefits, and export a 4K 60fps demo video (`16:9`, `Midnight Aurora` background)."*
 
-### 3. Dashboard ya Logueado (Sesión Persistente)
-> *"Usa `action123` para grabar un demo de `https://app.mi-producto.com/dashboard` reutilizando la sesión ya logueada, genera el storyboard de tipo `dashboard_walkthrough` y exporta el MP4 en 4K 60fps."*
+### 2. Dashboard behind a login (Keychain secrets)
+1. Store the credentials in Keychain with `manage_demo_secrets`. Listing secrets returns only their names, never their values.
+   > *"Use `manage_demo_secrets` to store my email as `DASHBOARD_EMAIL` and my password as `DASHBOARD_PASSWORD`."*
 
-### 4. Portada / Miniatura 4K del Home (`generate_demo_cover`)
-> *"Usa `action123` (`generate_demo_cover`) para generar la portada 4K en PNG de `https://mi-producto.com` mostrando el Home sobre fondo `Midnight Aurora` (`16:9`, `padding: 56`, `corner_radius: 20`)."*
+   Anything you type in the chat is visible to the AI client. Use a demo account instead of a personal or production password.
+2. Generate the demo:
+   > *"Use `action123` to open `https://app.example.com/dashboard`, signing in at `https://app.example.com/login` with the secrets `DASHBOARD_EMAIL` and `DASHBOARD_PASSWORD`. Walk through the main metrics and tabs, then export a 4K 60fps demo video."*
+
+### 3. Dashboard with a saved session
+> *"Use `action123` to record a demo of `https://app.example.com/dashboard`, reusing the signed-in session. Generate a `dashboard_walkthrough` storyboard and export a 4K 60fps MP4."*
+
+### 4. 4K cover image (`generate_demo_cover`)
+> *"Use `action123` (`generate_demo_cover`) to create a 4K PNG cover of `https://example.com` showing the home page on a `Midnight Aurora` background (`16:9`, `padding: 56`, `corner_radius: 20`)."*
 
 ---
 
 ## Quick 1-Command Terminal Test
 
+Run this from the repository root after building:
+
 ```bash
-printf '%s\n' '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"generate_demo_video","arguments":{"url":"https://apple.com","demo_style":"landing_tour","duration_seconds":10,"resolution":"4k","output_path":"'"$HOME"'/Desktop/mi-primer-demo.mp4","style":{"background":"Midnight Aurora","aspect_ratio":"16:9"}}}}' \
-| /Users/neftali/Documents/projects/personal/action123/.build/release/Action123MCP
+printf '%s\n' '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"generate_demo_video","arguments":{"url":"https://apple.com","demo_style":"landing_tour","duration_seconds":10,"resolution":"4k","output_path":"'"$HOME"'/Desktop/my-first-demo.mp4","style":{"background":"Midnight Aurora","aspect_ratio":"16:9"}}}}' \
+| ./.build/release/Action123MCP
 ```
